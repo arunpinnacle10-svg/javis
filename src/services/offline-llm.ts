@@ -1,0 +1,176 @@
+import { AppRegistry, Platform } from 'react-native';
+import type { LlamaContext } from 'llama.rn';
+
+import { JarvisCore } from '../../modules/jarvis-core';
+
+export interface OfflineLlmRuntimeOptions {
+  modelPath?: string;
+  nCtx?: number;
+  nPredict?: number;
+  lowRamMode?: boolean;
+}
+
+let activeCtx: LlamaContext | null = null;
+let activeKey = '';
+let contextPromise: Promise<LlamaContext | null> | null = null;
+let idleReleaseTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearIdleTimer() {
+  if (idleReleaseTimer) {
+    clearTimeout(idleReleaseTimer);
+    idleReleaseTimer = null;
+  }
+}
+
+export async function releaseOfflineLlmContext(): Promise<void> {
+  clearIdleTimer();
+  const prev = activeCtx;
+  activeCtx = null;
+  activeKey = '';
+  contextPromise = null;
+  if (prev) {
+    try {
+      await prev.release();
+    } catch {
+      // Ignore native teardown races
+    }
+  }
+}
+
+function scheduleIdleRelease(lowRamMode: boolean) {
+  clearIdleTimer();
+  if (!lowRamMode) return;
+  // On 4 GB RAM devices, release GGUF memory 90s after inactivity so background wake word stays light
+  idleReleaseTimer = setTimeout(() => {
+    void releaseOfflineLlmContext();
+  }, 90_000);
+}
+
+async function resolveTargetConfig(opts?: OfflineLlmRuntimeOptions): Promise<{
+  modelPath: string;
+  nCtx: number;
+  nPredict: number;
+  lowRamMode: boolean;
+} | null> {
+  const status = await JarvisCore.getOfflineModelStatus();
+  let modelPath = opts?.modelPath || status.modelPath;
+
+  if (!status.extracted && status.activeTier === '0.5b' && status.bundled) {
+    const res = await JarvisCore.prepareOfflineModel();
+    if (!res.ready || !res.modelPath) return null;
+    if (!opts?.modelPath) {
+      modelPath = res.modelPath;
+    }
+  }
+
+  if (!modelPath) return null;
+  const lowRamMode = opts?.lowRamMode ?? status.lowRamMode;
+  const nCtx = opts?.nCtx ?? (lowRamMode ? 1024 : 1536);
+  const nPredict = opts?.nPredict ?? (lowRamMode ? 112 : 160);
+  return { modelPath, nCtx, nPredict, lowRamMode };
+}
+
+async function getOrInitContext(
+  modelPath: string,
+  nCtx: number
+): Promise<LlamaContext | null> {
+  if (Platform.OS !== 'android') return null;
+
+  const targetKey = `${modelPath}:${nCtx}`;
+  if (activeCtx && activeKey === targetKey) {
+    return activeCtx;
+  }
+
+  if (contextPromise && activeKey === targetKey) {
+    return contextPromise;
+  }
+
+  if (activeCtx || contextPromise) {
+    await releaseOfflineLlmContext();
+  }
+
+  activeKey = targetKey;
+  contextPromise = (async () => {
+    try {
+      const { initLlama } = await import('llama.rn');
+      const ctx = await initLlama({
+        model: modelPath,
+        n_ctx: nCtx,
+        n_threads: 4,
+        n_gpu_layers: 0,
+        use_mlock: false,
+      });
+      activeCtx = ctx;
+      return ctx;
+    } catch {
+      activeCtx = null;
+      activeKey = '';
+      contextPromise = null;
+      return null;
+    }
+  })();
+
+  return contextPromise;
+}
+
+export async function runOfflineLlmPrompt(
+  prompt: string,
+  systemPrompt: string,
+  opts?: OfflineLlmRuntimeOptions
+): Promise<string | null> {
+  clearIdleTimer();
+  const target = await resolveTargetConfig(opts);
+  if (!target) return null;
+
+  const ctx = await getOrInitContext(target.modelPath, target.nCtx);
+  if (!ctx) return null;
+
+  try {
+    const result = await ctx.completion({
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: prompt },
+      ],
+      n_predict: target.nPredict,
+      temperature: 0.45,
+      stop: ['<|im_end|>', '<|endoftext|>'],
+    });
+    return result.text?.trim() || null;
+  } catch {
+    return null;
+  } finally {
+    scheduleIdleRelease(target.lowRamMode);
+  }
+}
+
+if (Platform.OS === 'android') {
+  AppRegistry.registerHeadlessTask('JarvisOfflineLlmTask', () => {
+    return async (taskData: {
+      requestId?: string;
+      prompt?: string;
+      systemPrompt?: string;
+      modelPath?: string;
+      nCtx?: number;
+      nPredict?: number;
+      lowRamMode?: boolean;
+    }) => {
+      const requestId = taskData?.requestId;
+      if (!requestId) return;
+      try {
+        const reply = await runOfflineLlmPrompt(
+          taskData.prompt ?? '',
+          taskData.systemPrompt ?? '',
+          {
+            modelPath: taskData.modelPath,
+            nCtx: taskData.nCtx,
+            nPredict: taskData.nPredict,
+            lowRamMode: taskData.lowRamMode,
+          }
+        );
+        JarvisCore.resolveOfflineLlmRequest(requestId, reply ?? '');
+      } catch {
+        JarvisCore.resolveOfflineLlmRequest(requestId, '');
+      }
+    };
+  });
+}

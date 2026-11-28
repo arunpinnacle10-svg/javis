@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="jarvis_accessibility_description">Allows JARVIS to read screen content, tap buttons, type text, scroll, and run phone navigation commands on your personal device.</string>
+</resources>
