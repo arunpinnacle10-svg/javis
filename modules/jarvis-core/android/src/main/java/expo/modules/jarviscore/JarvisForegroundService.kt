@@ -12,6 +12,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Color
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
@@ -324,15 +326,55 @@ class JarvisForegroundService : Service() {
     }
   }
 
+  private fun requestTransientDuckFocus(): AudioFocusRequest? {
+    return try {
+      val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val attrs = AudioAttributes.Builder()
+          .setUsage(AudioAttributes.USAGE_ASSISTANT)
+          .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+          .build()
+        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+          .setAudioAttributes(attrs)
+          .setAcceptsDelayedFocusGain(false)
+          .setOnAudioFocusChangeListener { }
+          .build()
+        am.requestAudioFocus(req)
+        req
+      } else {
+        @Suppress("DEPRECATION")
+        am.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+        null
+      }
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  private fun abandonDuckFocus(req: AudioFocusRequest?) {
+    try {
+      val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && req != null) {
+        am.abandonAudioFocusRequest(req)
+      }
+    } catch (_: Throwable) {
+    }
+  }
+
   private fun handleWakeSession(recorder: AudioRecord, keyword: String) {
     cancelCurrentInteraction = false
     JarvisEventBus.emitWakeWord(keyword)
     JarvisEventBus.emitState("listening_command", "Listening for your command...")
     updateNotification("Listening for command...")
     overlay?.show("J.A.R.V.I.S // LISTENING", "I'm listening, go ahead...", Color.parseColor("#00E5FF"))
-    playWakeBeep()
 
-    val pcm = recordCommandWithVad(recorder)
+    val duckReq = requestTransientDuckFocus()
+    val pcm = try {
+      playWakeBeep()
+      recordCommandWithVad(recorder)
+    } finally {
+      abandonDuckFocus(duckReq)
+    }
     if (cancelCurrentInteraction) {
       overlay?.hide()
       return

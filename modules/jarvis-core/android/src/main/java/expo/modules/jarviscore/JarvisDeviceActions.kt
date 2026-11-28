@@ -2,6 +2,10 @@ package expo.modules.jarviscore
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.NotificationManager
+import android.app.SearchManager
+import android.content.ComponentName
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -9,14 +13,18 @@ import android.content.pm.PackageManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
+import android.media.session.MediaSessionManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
+import android.os.SystemClock
 import android.provider.AlarmClock
 import android.provider.ContactsContract
+import android.provider.MediaStore
 import android.provider.Settings
+import android.view.KeyEvent
 import androidx.core.content.ContextCompat
 import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
@@ -348,6 +356,8 @@ object JarvisDeviceActions {
       "overlay" -> Settings.ACTION_MANAGE_OVERLAY_PERMISSION
       "app_info" -> Settings.ACTION_APPLICATION_DETAILS_SETTINGS
       "tts_install" -> "com.android.settings.TTS_SETTINGS"
+      "write_settings" -> Settings.ACTION_MANAGE_WRITE_SETTINGS
+      "dnd" -> Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS
       else -> Settings.ACTION_SETTINGS
     }
     if (panel.lowercase() == "tts_install") {
@@ -362,7 +372,10 @@ object JarvisDeviceActions {
     }
     return try {
       val intent = Intent(action).apply {
-        if (action == Settings.ACTION_MANAGE_OVERLAY_PERMISSION || action == Settings.ACTION_APPLICATION_DETAILS_SETTINGS) {
+        if (action == Settings.ACTION_MANAGE_OVERLAY_PERMISSION ||
+          action == Settings.ACTION_APPLICATION_DETAILS_SETTINGS ||
+          action == Settings.ACTION_MANAGE_WRITE_SETTINGS
+        ) {
           data = Uri.parse("package:${context.packageName}")
         }
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -397,6 +410,211 @@ object JarvisDeviceActions {
   fun playYouTube(context: Context, query: String): Pair<Boolean, String> {
     val encoded = URLEncoder.encode(query, "UTF-8")
     return openUrl(context, "https://www.youtube.com/results?search_query=$encoded")
+  }
+
+  fun controlMedia(context: Context, action: String, query: String = ""): Pair<Boolean, String> {
+    val op = action.trim().lowercase()
+    val songQuery = query.trim()
+
+    if ((op == "play_song" || op == "search_play") && songQuery.isNotEmpty()) {
+      return playSongByName(context, songQuery)
+    }
+
+    // 1. Prefer direct MediaController transport controls when Notification Listener is active
+    var usedSession = false
+    if (JarvisNotificationService.isEnabled()) {
+      try {
+        val msm = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
+        val comp = ComponentName(context, JarvisNotificationService::class.java)
+        val controllers = msm.getActiveSessions(comp)
+        val active = controllers.firstOrNull()
+        if (active != null) {
+          val tc = active.transportControls
+          when (op) {
+            "next", "change", "skip" -> {
+              tc.skipToNext()
+              usedSession = true
+            }
+            "previous", "prev", "back" -> {
+              tc.skipToPrevious()
+              usedSession = true
+            }
+            "pause" -> {
+              tc.pause()
+              usedSession = true
+            }
+            "stop" -> {
+              tc.stop()
+              usedSession = true
+            }
+            "play", "resume" -> {
+              tc.play()
+              usedSession = true
+            }
+          }
+          if (usedSession) {
+            return true to when (op) {
+              "next", "change", "skip" -> "Changed to the next track."
+              "previous", "prev", "back" -> "Switched back to the previous track."
+              "pause" -> "Paused your music."
+              "stop" -> "Stopped music playback."
+              else -> "Resumed playback."
+            }
+          }
+        }
+      } catch (_: Throwable) {
+      }
+    }
+
+    // 2. Fallback to Android hardware media key dispatch (works across local players/Spotify/YT Music)
+    val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    val keyCode = when (op) {
+      "next", "change", "skip" -> KeyEvent.KEYCODE_MEDIA_NEXT
+      "previous", "prev", "back" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+      "pause" -> KeyEvent.KEYCODE_MEDIA_PAUSE
+      "stop" -> KeyEvent.KEYCODE_MEDIA_STOP
+      else -> KeyEvent.KEYCODE_MEDIA_PLAY
+    }
+
+    if ((op == "play" || op == "resume") && !am.isMusicActive) {
+      // Nothing currently playing: try launching local audio or default music player
+      val localPlayed = playLocalAudioMatch(context, "")
+      if (localPlayed != null) return localPlayed
+    }
+
+    return try {
+      val now = SystemClock.uptimeMillis()
+      am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
+      am.dispatchMediaKeyEvent(KeyEvent(now, now + 10L, KeyEvent.ACTION_UP, keyCode, 0))
+      true to when (op) {
+        "next", "change", "skip" -> "Changed to the next song."
+        "previous", "prev", "back" -> "Switched to the previous song."
+        "pause" -> "Music paused."
+        "stop" -> "Music stopped."
+        else -> "Playing music now."
+      }
+    } catch (e: Throwable) {
+      false to "Could not control media playback: ${e.message}"
+    }
+  }
+
+  private fun playSongByName(context: Context, songQuery: String): Pair<Boolean, String> {
+    // 1. Check offline on-device music library first (plays MP3/audio completely offline)
+    val localMatch = playLocalAudioMatch(context, songQuery)
+    if (localMatch != null) return localMatch
+
+    // 2. Try installed music apps via MEDIA_PLAY_FROM_SEARCH (Spotify / YouTube Music / Samsung Music)
+    try {
+      val searchIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+        putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/audio")
+        putExtra(SearchManager.QUERY, songQuery)
+        putExtra(MediaStore.EXTRA_MEDIA_TITLE, songQuery)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+      if (searchIntent.resolveActivity(context.packageManager) != null) {
+        context.startActivity(searchIntent)
+        return true to "Playing \"$songQuery\" in your music app."
+      }
+    } catch (_: Throwable) {
+    }
+
+    // 3. Final fallback: open YouTube Music / YouTube search for the requested track
+    val encoded = URLEncoder.encode(songQuery, "UTF-8")
+    openUrl(context, "https://music.youtube.com/search?q=$encoded")
+    return true to "Searching and opening \"$songQuery\" on YouTube Music."
+  }
+
+  private fun playLocalAudioMatch(context: Context, songQuery: String): Pair<Boolean, String>? {
+    val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      Manifest.permission.READ_MEDIA_AUDIO
+    } else {
+      Manifest.permission.READ_EXTERNAL_STORAGE
+    }
+    if (ContextCompat.checkSelfPermission(context, perm) != PackageManager.PERMISSION_GRANTED) {
+      return null
+    }
+    return try {
+      val clean = songQuery.trim()
+      val sel = if (clean.isNotEmpty()) {
+        "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND (${MediaStore.Audio.Media.TITLE} LIKE ? OR ${MediaStore.Audio.Media.ARTIST} LIKE ?)"
+      } else {
+        "${MediaStore.Audio.Media.IS_MUSIC} != 0"
+      }
+      val args = if (clean.isNotEmpty()) arrayOf("%$clean%", "%$clean%") else null
+      val cursor = context.contentResolver.query(
+        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+        arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE),
+        sel,
+        args,
+        "${MediaStore.Audio.Media.DATE_ADDED} DESC"
+      )
+      cursor?.use {
+        if (it.moveToFirst()) {
+          val id = it.getLong(0)
+          val title = it.getString(1) ?: clean.ifBlank { "your music" }
+          val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
+          val playIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "audio/*")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+          }
+          if (playIntent.resolveActivity(context.packageManager) != null) {
+            context.startActivity(playIntent)
+            return true to "Playing offline track \"$title\"."
+          }
+        }
+      }
+      null
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  fun controlBrightness(context: Context, action: String, percent: Int? = null): Pair<Boolean, String> {
+    if (!Settings.System.canWrite(context)) {
+      openSettingsPanel(context, "write_settings")
+      return false to "Please allow Modify System Settings for Jarvis to change screen brightness."
+    }
+    return try {
+      val cr = context.contentResolver
+      Settings.System.putInt(
+        cr,
+        Settings.System.SCREEN_BRIGHTNESS_MODE,
+        Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+      )
+      val cur = Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS, 128).coerceIn(10, 255)
+      val nextVal = when (action.lowercase()) {
+        "max", "full" -> 255
+        "min", "low" -> 20
+        "up" -> (cur + 55).coerceIn(15, 255)
+        "down" -> (cur - 55).coerceIn(15, 255)
+        "set" -> {
+          val p = (percent ?: 50).coerceIn(5, 100)
+          ((p / 100.0) * 255.0).toInt().coerceIn(15, 255)
+        }
+        else -> cur
+      }
+      Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, nextVal)
+      val pct = ((nextVal * 100.0) / 255.0).toInt().coerceIn(1, 100)
+      true to "Screen brightness set to $pct percent."
+    } catch (e: Throwable) {
+      false to "Could not change brightness: ${e.message}"
+    }
+  }
+
+  fun controlDoNotDisturb(context: Context, enable: Boolean): Pair<Boolean, String> {
+    val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    if (!nm.isNotificationPolicyAccessGranted) {
+      openSettingsPanel(context, "dnd")
+      return false to "Please grant Do Not Disturb access to Jarvis so I can toggle DND for you."
+    }
+    return try {
+      nm.setInterruptionFilter(
+        if (enable) NotificationManager.INTERRUPTION_FILTER_PRIORITY else NotificationManager.INTERRUPTION_FILTER_ALL
+      )
+      true to if (enable) "Do Not Disturb turned on." else "Do Not Disturb turned off."
+    } catch (e: Throwable) {
+      false to "Do Not Disturb failed: ${e.message}"
+    }
   }
 
   fun fetchWebSummary(query: String): String? {

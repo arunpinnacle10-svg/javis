@@ -46,6 +46,9 @@ export interface JarvisPermissionsStatus {
   defaultAssistant: boolean;
   contacts: boolean;
   callPhone: boolean;
+  mediaAudio: boolean;
+  writeSettings: boolean;
+  dndPolicy: boolean;
 }
 
 export interface JarvisDeviceStatus {
@@ -311,6 +314,9 @@ const FALLBACK_STATUS: JarvisStatus = {
     defaultAssistant: false,
     contacts: false,
     callPhone: false,
+    mediaAudio: false,
+    writeSettings: false,
+    dndPolicy: false,
   },
 };
 

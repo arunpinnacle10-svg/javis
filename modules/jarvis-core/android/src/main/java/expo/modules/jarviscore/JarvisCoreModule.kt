@@ -2,6 +2,7 @@ package expo.modules.jarviscore
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.NotificationManager
 import android.app.role.RoleManager
 import android.content.Context
 import android.content.Intent
@@ -83,6 +84,13 @@ class JarvisCoreModule : Module() {
         context,
         Manifest.permission.CALL_PHONE
       ) == PackageManager.PERMISSION_GRANTED
+      val audioPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        Manifest.permission.READ_MEDIA_AUDIO
+      } else {
+        Manifest.permission.READ_EXTERNAL_STORAGE
+      }
+      val mediaAudioOk = ContextCompat.checkSelfPermission(context, audioPerm) == PackageManager.PERMISSION_GRANTED
+      val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
       val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
       val batteryUnrestricted = pm.isIgnoringBatteryOptimizations(context.packageName)
@@ -110,7 +118,10 @@ class JarvisCoreModule : Module() {
           "batteryUnrestricted" to batteryUnrestricted,
           "defaultAssistant" to assistantRole,
           "contacts" to contactsOk,
-          "callPhone" to callOk
+          "callPhone" to callOk,
+          "mediaAudio" to mediaAudioOk,
+          "writeSettings" to Settings.System.canWrite(context),
+          "dndPolicy" to nm.isNotificationPolicyAccessGranted
         )
       )
     }
@@ -122,6 +133,9 @@ class JarvisCoreModule : Module() {
         add(Manifest.permission.READ_CONTACTS)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
           add(Manifest.permission.POST_NOTIFICATIONS)
+          add(Manifest.permission.READ_MEDIA_AUDIO)
+        } else {
+          add(Manifest.permission.READ_EXTERNAL_STORAGE)
         }
       }.toTypedArray()
 

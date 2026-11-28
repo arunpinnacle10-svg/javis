@@ -38,11 +38,14 @@ Available action types:
 - {"type":"system_action","action":"back|home|recents|notifications|quick_settings|lock_screen|screenshot|power_dialog"}
 - {"type":"flashlight","state":"on|off|toggle|sos|blink"}
 - {"type":"volume","action":"up|down|mute|unmute|set","percent":60}
+- {"type":"media","action":"play|pause|stop|next|previous|play_song","query":"optional song or artist name"}
+- {"type":"brightness","action":"up|down|max|min|set","percent":70}
+- {"type":"dnd","enabled":true}
 - {"type":"call","target":"Mom or +123456","direct":true}
 - {"type":"send_message","recipient":"name or number","text":"message","app":"whatsapp|sms"}
 - {"type":"set_alarm","hour":7,"minute":30,"label":"Wake up"}
 - {"type":"set_timer","seconds":120,"label":"Tea"}
-- {"type":"open_settings","panel":"wifi|bluetooth|display|sound|battery|storage|accessibility|notifications|assistant|location|airplane"}
+- {"type":"open_settings","panel":"wifi|bluetooth|display|sound|battery|storage|accessibility|notifications|assistant|location|airplane|write_settings|dnd"}
 - {"type":"web_search","query":"..."}
 - {"type":"web_fact","query":"..."}
 - {"type":"play_youtube","query":"..."}
@@ -190,7 +193,8 @@ Otherwise reply in plain friendly text or JSON {"reply":"...","actions":[]}.
    * Zero-latency offline parser for English, Tamil (தமிழ்), and Tanglish commands.
    */
   fun tryOfflineCommand(context: Context, raw: String): BrainResult? {
-    val q = raw.trim().lowercase()
+    val cleanRaw = raw.trim().trimEnd('.', '!', '?', ',', ';', '。').trim()
+    val q = cleanRaw.lowercase()
     val actions = mutableListOf<String>()
     val cfg = JarvisPrefs.getConfig(context)
     val tamil = isTamilOrTanglish(raw, cfg.languageMode)
@@ -198,7 +202,7 @@ Otherwise reply in plain friendly text or JSON {"reply":"...","actions":[]}.
     fun exec(jsonStr: String, spokenOverride: String? = null): BrainResult {
       val out = JarvisActionExecutor.execute(context, JSONObject(jsonStr))
       actions.add("${out.name}: ${if (out.success) "OK" else "FAIL"}")
-      val msg = spokenOverride ?: out.message
+      val msg = if (out.success && spokenOverride != null) spokenOverride else out.message
       return BrainResult(raw, msg, actions)
     }
 
@@ -385,10 +389,126 @@ Otherwise reply in plain friendly text or JSON {"reply":"...","actions":[]}.
           "bluetooth", "bluetooth settings" -> exec("""{"type":"open_settings","panel":"bluetooth"}""")
           "battery settings" -> exec("""{"type":"open_settings","panel":"battery"}""")
           "storage settings", "storage" -> exec("""{"type":"open_settings","panel":"storage"}""")
+          "display", "display settings", "brightness settings" -> exec("""{"type":"open_settings","panel":"display"}""")
+          "sound", "sound settings" -> exec("""{"type":"open_settings","panel":"sound"}""")
+          "dnd", "do not disturb", "dnd settings" -> exec("""{"type":"open_settings","panel":"dnd"}""")
+          "notifications", "notification settings" -> exec("""{"type":"open_settings","panel":"notifications"}""")
           "accessibility settings" -> exec("""{"type":"open_settings","panel":"accessibility"}""")
           else -> exec("""{"type":"open_app","app":${JSONObject.quote(target)}}""")
         }
       }
+
+      q == "change" || q == "next" || q == "skip" || q == "change it" || q == "skip it" ||
+        q == "next one" || q == "change one" || q == "change please" || q == "next please" ||
+        q.contains("change song") || q.contains("change the song") || q.contains("change track") ||
+        q.contains("change music") || q.contains("change the music") || q.contains("next song") ||
+        q.contains("next track") || q.contains("next music") || q.contains("skip song") ||
+        q.contains("skip track") || q.contains("play next") || q.contains("another song") ||
+        q == "song change" || q == "மாற்று" || q == "மாத்து" || q == "அடுத்தது" ||
+        q.contains("அடுத்த பாட்டு") || q.contains("அடுத்த பாடல்") || q.contains("பாட்டு மாற்று") ||
+        q.contains("பாட்டு மாத்து") || q.contains("பாட்டை மாற்று") || q.contains("பாட்டை மாத்து") ||
+        q.contains("வேற பாட்டு") || q.contains("வேற பாடல்") || q.contains("புது பாட்டு") ||
+        q.contains("paattu maathu") || q.contains("pattu maathu") || q.contains("song maathu") ||
+        q.contains("music maathu") || q.contains("vera paattu") || q.contains("vera pattu") ||
+        q.contains("adutha paattu") || q.contains("adutha pattu") || q.contains("next paattu") ||
+        q.contains("next pattu") || q.contains("change paattu") || q.contains("change pattu") ||
+        q == "maathu" || q == "aduthu" ->
+        exec(
+          """{"type":"media","action":"next"}""",
+          localizedReply("அடுத்த பாட்டுக்கு மாற்றுகிறேன்.", "Switching to the next song.", tamil)
+        )
+
+      q == "previous" || q == "prev" || q.contains("previous song") || q.contains("prev song") ||
+        q.contains("previous track") || q.contains("play previous") || q.contains("last song") ||
+        q.contains("முந்தைய பாட்டு") || q.contains("முந்தைய பாடல்") || q.contains("பழைய பாட்டு") ||
+        q.contains("பின்னால பாட்டு") || q.contains("munthaiya paattu") || q.contains("munthaiya pattu") ||
+        q.contains("previous paattu") || q.contains("pazhaya paattu") ->
+        exec(
+          """{"type":"media","action":"previous"}""",
+          localizedReply("முந்தைய பாட்டுக்குச் செல்கிறேன்.", "Going back to the previous song.", tamil)
+        )
+
+      q == "pause" || q == "pause music" || q == "pause song" || q == "pause the music" ||
+        q == "pause the song" || q.contains("pause pannu") || q.contains("பாஸ் பண்ணு") ||
+        q.contains("பாட்டு பாஸ்") || q.contains("பாட்டை பாஸ்") ||
+        q.contains("பாட்டு நிறுத்து") || q.contains("பாட்டை நிறுத்து") ->
+        exec(
+          """{"type":"media","action":"pause"}""",
+          localizedReply("பாட்டை தற்காலிகமாக நிறுத்திவிட்டேன்.", "Paused your music.", tamil)
+        )
+
+      q == "stop music" || q == "stop song" || q == "stop playing" || q == "stop the music" ||
+        q == "stop the song" || q.contains("music stop") || q.contains("song stop") ||
+        q.contains("paattu niruthu") || q.contains("pattu niruthu") || q.contains("music niruthu") ||
+        q.contains("பாடல் நிறுத்து") ->
+        exec(
+          """{"type":"media","action":"stop"}""",
+          localizedReply("பாட்டை நிறுத்திவிட்டேன்.", "Stopped the music.", tamil)
+        )
+
+      q in listOf(
+        "play", "play music", "play song", "play the music", "play a song", "play some music",
+        "resume music", "resume song", "resume playing", "music on", "start music",
+        "பாட்டு போடு", "மியூசிக் போடு", "பாடல் போடு", "பாட்டு ஆன்",
+        "paattu podu", "pattu podu", "music podu", "song podu"
+      ) ->
+        exec(
+          """{"type":"media","action":"play"}""",
+          localizedReply("பாட்டைப் போடுகிறேன்.", "Playing your music now.", tamil)
+        )
+
+      q.endsWith(" பாட்டு போடு") || q.endsWith(" பாடல் போடு") || q.endsWith(" பாட்டு பிளே பண்ணு") ||
+        q.endsWith(" பாடல் பிளே பண்ணு") || q.endsWith(" paattu podu") || q.endsWith(" pattu podu") ||
+        q.endsWith(" song podu") || q.endsWith(" song play pannu") ||
+        q.endsWith(" paattu play pannu") || q.endsWith(" pattu play pannu") -> {
+        val term = cleanRaw.replace(
+          Regex("(?i)(பாட்டு பிளே பண்ணு|பாடல் பிளே பண்ணு|பாட்டு போடு|பாடல் போடு|paattu play pannu|pattu play pannu|paattu podu|pattu podu|song play pannu|song podu)$"),
+          ""
+        ).trim()
+        if (term.isNotEmpty()) {
+          exec(
+            """{"type":"media","action":"play_song","query":${JSONObject.quote(term)}}""",
+            localizedReply("இதோ $term பாடலைப் போடுகிறேன்.", "Playing $term.", true)
+          )
+        } else {
+          exec("""{"type":"media","action":"play"}""", localizedReply("பாட்டைப் போடுகிறேன்.", "Playing your music now.", true))
+        }
+      }
+
+      q.contains("full brightness") || q.contains("max brightness") || q.contains("brightness max") ||
+        q.contains("brightness full") || q.contains("முழு வெளிச்சம்") || q.contains("பிரைட்னஸ் ஃபுல்") ->
+        exec("""{"type":"brightness","action":"max"}""", if (tamil) "திரை வெளிச்சத்தை முழுமையாக உயர்த்திவிட்டேன்." else null)
+
+      q.contains("min brightness") || q.contains("low brightness") || q.contains("minimum brightness") ||
+        q.contains("குறைந்த வெளிச்சம்") || q.contains("பிரைட்னஸ் கம்மி") ->
+        exec("""{"type":"brightness","action":"min"}""", if (tamil) "திரை வெளிச்சத்தைக் குறைந்தபட்சமாக அமைத்துவிட்டேன்." else null)
+
+      q.contains("brightness up") || q.contains("increase brightness") || q.contains("brighter") ||
+        q.contains("பிரைட்னஸ் கூட்டு") || q.contains("வெளிச்சம் கூட்டு") || q.contains("வெளிச்சத்தை கூட்டு") ||
+        q.contains("brightness ethu") ->
+        exec("""{"type":"brightness","action":"up"}""", if (tamil) "திரை வெளிச்சத்தை அதிகரித்துவிட்டேன்." else null)
+
+      q.contains("brightness down") || q.contains("decrease brightness") || q.contains("reduce brightness") ||
+        q.contains("dim screen") || q.contains("dim the screen") || q.contains("பிரைட்னஸ் குறை") ||
+        q.contains("வெளிச்சம் குறை") || q.contains("வெளிச்சத்தை குறை") || q.contains("brightness korai") ->
+        exec("""{"type":"brightness","action":"down"}""", if (tamil) "திரை வெளிச்சத்தைக் குறைத்துவிட்டேன்." else null)
+
+      (q.contains("brightness") || q.contains("வெளிச்சம்") || q.contains("பிரைட்னஸ்")) &&
+        Regex("""\d{1,3}""").containsMatchIn(q) -> {
+        val pct = Regex("""(\d{1,3})""").find(q)?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(5, 100) ?: 50
+        exec("""{"type":"brightness","action":"set","percent":$pct}""", if (tamil) "திரை வெளிச்சத்தை $pct சதவீதமாக அமைத்துவிட்டேன்." else null)
+      }
+
+      q.contains("turn off dnd") || q.contains("disable dnd") || q.contains("dnd off") ||
+        q.contains("turn off do not disturb") || q.contains("disable do not disturb") ||
+        q.contains("do not disturb off") || q.contains("டிஎன்டி ஆஃப்") || q.contains("டூ நாட் டிஸ்டர்ப் ஆஃப்") ->
+        exec("""{"type":"dnd","enabled":false}""", if (tamil) "டூ நாட் டிஸ்டர்ப் ஆஃப் செய்யப்பட்டது." else null)
+
+      q.contains("turn on dnd") || q.contains("enable dnd") || q.contains("dnd on") || q == "dnd" ||
+        q.contains("turn on do not disturb") || q.contains("enable do not disturb") ||
+        q.contains("do not disturb on") || q == "do not disturb" ||
+        q.contains("டிஎன்டி ஆன்") || q.contains("டூ நாட் டிஸ்டர்ப் ஆன்") ->
+        exec("""{"type":"dnd","enabled":true}""", if (tamil) "டூ நாட் டிஸ்டர்ப் ஆன் செய்யப்பட்டது." else null)
 
       q.endsWith(" open pannu") || q.endsWith(" திற") || q.endsWith(" ஓபன் பண்ணு") -> {
         val target = raw.trim()
@@ -414,8 +534,32 @@ Otherwise reply in plain friendly text or JSON {"reply":"...","actions":[]}.
       }
 
       q.startsWith("play on youtube ") || q.startsWith("youtube ") -> {
-        val term = if (q.startsWith("youtube ")) raw.trim().substring(8) else raw.trim().substring(16)
+        val term = if (q.startsWith("youtube ")) cleanRaw.substring(8) else cleanRaw.substring(16)
         exec("""{"type":"play_youtube","query":${JSONObject.quote(term.trim())}}""", "Opening YouTube for ${term.trim()}.")
+      }
+
+      q.startsWith("play song ") && q.length > 10 -> {
+        val term = cleanRaw.substring(10).trim()
+        exec("""{"type":"media","action":"play_song","query":${JSONObject.quote(term)}}""")
+      }
+
+      q.startsWith("play the song ") && q.length > 14 -> {
+        val term = cleanRaw.substring(14).trim()
+        exec("""{"type":"media","action":"play_song","query":${JSONObject.quote(term)}}""")
+      }
+
+      q.startsWith("play ") && q.length > 5 -> {
+        val term = cleanRaw.substring(5)
+          .replace(Regex("(?i)\\s+(song|music|audio|track)$"), "")
+          .trim()
+        if (term.isNotEmpty()) {
+          exec(
+            """{"type":"media","action":"play_song","query":${JSONObject.quote(term)}}""",
+            if (tamil) "இதோ $term பாடலைப் போடுகிறேன்." else null
+          )
+        } else {
+          exec("""{"type":"media","action":"play"}""")
+        }
       }
 
       else -> null

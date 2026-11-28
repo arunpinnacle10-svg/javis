@@ -85,6 +85,27 @@ export default function ControlCenterScreen() {
       granted: status.permissions.defaultAssistant,
       onPress: () => void openPermissionScreen('assistant'),
     },
+    {
+      key: 'mediaAudio',
+      title: 'Offline Music Library Access',
+      desc: 'Lets Jarvis search & play MP3 songs stored on your phone',
+      granted: status.permissions.mediaAudio,
+      onPress: () => void requestRuntimePermissions(),
+    },
+    {
+      key: 'writeSettings',
+      title: 'Modify System Settings (Brightness)',
+      desc: 'Lets Jarvis adjust screen brightness up, down, or exact %',
+      granted: status.permissions.writeSettings,
+      onPress: () => void openPermissionScreen('write_settings'),
+    },
+    {
+      key: 'dndPolicy',
+      title: 'Do Not Disturb Control',
+      desc: 'Lets Jarvis switch Do Not Disturb mode on or off',
+      granted: status.permissions.dndPolicy,
+      onPress: () => void openPermissionScreen('dnd'),
+    },
   ];
 
   const handleLoadNotifications = async () => {
@@ -208,6 +229,14 @@ export default function ControlCenterScreen() {
         <Text style={styles.sectionLabel}>DIRECT A-TO-Z PHONE CONTROLS</Text>
         <View style={styles.grid}>
           {[
+            { label: 'Play Music', icon: 'play', cmd: 'Play music' },
+            { label: 'Pause Music', icon: 'pause', cmd: 'Pause music' },
+            { label: 'Next / Change', icon: 'skip-next', cmd: 'Change song' },
+            { label: 'Prev Song', icon: 'skip-previous', cmd: 'Previous song' },
+            { label: 'Bright +', icon: 'brightness-6', cmd: 'Brightness up' },
+            { label: 'Bright -', icon: 'brightness-4', cmd: 'Brightness down' },
+            { label: 'DND On', icon: 'bell-off-outline', cmd: 'Turn on do not disturb' },
+            { label: 'DND Off', icon: 'bell-ring-outline', cmd: 'Turn off do not disturb' },
             { label: 'Flashlight', icon: 'flashlight', cmd: 'Toggle flashlight' },
             { label: 'Flash SOS', icon: 'alarm-light-outline', cmd: 'Flashlight SOS' },
             { label: 'Volume +', icon: 'volume-plus', cmd: 'Volume up' },

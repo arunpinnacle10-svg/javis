@@ -15,8 +15,9 @@ An Iron Man J.A.R.V.I.S.-inspired personal AI assistant for Android (`com.jarvis
   - Bundles `Qwen2.5-0.5B-Instruct Q4_K_M` (`468.64 MB`) for fast responses on **4 GB+ RAM** phones (auto-tuned `n_ctx: 1024`, 90s idle memory unload).
   - Supports in-app download of `Qwen2.5-1.5B-Instruct Q4_K_M` (`~1.07 GB`) in **Settings** and automatically selects `0.5B` vs `1.5B` based on phone RAM (`ActivityManager.MemoryInfo`).
   - Optional in-app configuration for free **Google Gemini** (`gemini-2.5-flash`) or **Groq** (`llama-3.3-70b-versatile`) API keys.
-- **A-to-Z Mobile Control, Diagnostics & Live News:**
-  - Flashlight (`on`, `off`, `toggle`, `SOS`, `blink`), volume, alarms/timers, calls/SMS shortcuts, app launcher, and Android settings panels.
+- **A-to-Z Mobile Control, Music, Diagnostics & Live News:**
+  - Flashlight (`on`, `off`, `toggle`, `SOS`, `blink`), volume, screen brightness, Do Not Disturb (DND), alarms/timers, calls/SMS shortcuts, app launcher, and Android settings panels.
+  - **Hands-Free Music Control (EN / தமிழ் / Tanglish):** Play, pause, stop, change/next/previous song across offline device MP3s (`MediaStore`), Spotify, YouTube Music, or web fallback, with transient audio ducking while listening for wake commands.
   - Screen reading, tap/type/scroll, Back/Home/Recents, and screenshots via `AccessibilityService`.
   - Incoming notification reading + direct replies via `NotificationListenerService`.
   - **System Doctor & Network Speed Test:** Diagnostics score, Wi-Fi/DNS/download Mbps test, and one-tap **Auto-Fix** (`autoResolveIssues`).

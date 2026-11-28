@@ -40,6 +40,9 @@ const INITIAL_STATUS: JarvisStatus = {
     defaultAssistant: false,
     contacts: false,
     callPhone: false,
+    mediaAudio: false,
+    writeSettings: false,
+    dndPolicy: false,
   },
 };
 

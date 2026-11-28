@@ -153,6 +153,26 @@ object JarvisActionExecutor {
         ActionOutcome("play_youtube", ok, msg)
       }
 
+      "media" -> {
+        val op = action.optString("action", "play")
+        val query = action.optString("query").ifBlank { action.optString("song") }
+        val (ok, msg) = JarvisDeviceActions.controlMedia(context, op, query)
+        ActionOutcome("media($op)", ok, msg)
+      }
+
+      "brightness" -> {
+        val op = action.optString("action", "set")
+        val pct = if (action.has("percent")) action.optInt("percent", 50) else null
+        val (ok, msg) = JarvisDeviceActions.controlBrightness(context, op, pct)
+        ActionOutcome("brightness($op)", ok, msg)
+      }
+
+      "dnd" -> {
+        val enabled = action.optBoolean("enabled", true)
+        val (ok, msg) = JarvisDeviceActions.controlDoNotDisturb(context, enabled)
+        ActionOutcome("dnd($enabled)", ok, msg)
+      }
+
       "open_url" -> {
         val url = action.optString("url")
         val (ok, msg) = JarvisDeviceActions.openUrl(context, url)
