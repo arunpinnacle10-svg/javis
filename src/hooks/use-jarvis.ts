@@ -62,6 +62,7 @@ const INITIAL_CONFIG: JarvisConfig = {
   offlineModelTier: 'auto',
   voiceBiometricsEnabled: false,
   voiceMatchThreshold: 0.52,
+  languageMode: 'auto',
 };
 
 const INITIAL_BIOMETRICS: JarvisBiometricsStatus = {

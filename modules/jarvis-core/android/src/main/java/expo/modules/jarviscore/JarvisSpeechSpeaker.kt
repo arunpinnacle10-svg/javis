@@ -74,17 +74,56 @@ class JarvisSpeechSpeaker(private val context: Context) {
     }
   }
 
-  private fun applyBestVoice(preferredName: String) {
+  private fun containsTamilScript(text: String): Boolean =
+    text.any { it in '\u0B80'..'\u0BFF' }
+
+  fun hasTamilVoice(): Boolean {
+    if (!isReady) initLatch.await(2, TimeUnit.SECONDS)
+    val engine = tts ?: return false
+    val voices = try { engine.voices } catch (_: Throwable) { null } ?: return false
+    return voices.any { it.locale.language == "ta" }
+  }
+
+  private fun applyBestVoice(preferredName: String, forTamil: Boolean = false) {
     val engine = tts ?: return
     val voices = try { engine.voices } catch (_: Throwable) { null } ?: return
+
+    if (forTamil) {
+      if (preferredName.isNotBlank()) {
+        val exactTa = voices.firstOrNull { it.name == preferredName && it.locale.language == "ta" }
+        if (exactTa != null) {
+          engine.language = exactTa.locale
+          engine.voice = exactTa
+          return
+        }
+      }
+      val tamilVoice = voices
+        .filter { it.locale.language == "ta" }
+        .sortedByDescending { v ->
+          var score = v.quality
+          if (!v.isNetworkConnectionRequired) score += 100
+          if (v.locale.country.equals("IN", ignoreCase = true)) score += 30
+          score
+        }
+        .firstOrNull()
+      if (tamilVoice != null) {
+        engine.language = tamilVoice.locale
+        engine.voice = tamilVoice
+      } else {
+        engine.language = Locale("ta", "IN")
+      }
+      return
+    }
+
     if (preferredName.isNotBlank()) {
       val exact = voices.firstOrNull { it.name == preferredName }
-      if (exact != null) {
+      if (exact != null && exact.locale.language == "en") {
+        engine.language = exact.locale
         engine.voice = exact
         return
       }
     }
-    // Prefer natural high-quality local English voices (e.g., British/US neural voices)
+    // Prefer natural high-quality local English voices (e.g., British/US/Indian neural voices)
     val ranked = voices
       .filter { it.locale.language == "en" && !it.isNetworkConnectionRequired }
       .sortedByDescending { v ->
@@ -95,7 +134,13 @@ class JarvisSpeechSpeaker(private val context: Context) {
         if (!n.contains("local") && v.quality >= Voice.QUALITY_HIGH) score += 20
         score
       }
-    ranked.firstOrNull()?.let { engine.voice = it }
+    val chosen = ranked.firstOrNull()
+    if (chosen != null) {
+      engine.language = chosen.locale
+      engine.voice = chosen
+    } else {
+      engine.language = Locale.US
+    }
   }
 
   fun getAvailableVoices(): List<Map<String, Any?>> {
@@ -103,9 +148,15 @@ class JarvisSpeechSpeaker(private val context: Context) {
     val engine = tts ?: return emptyList()
     val voices = try { engine.voices } catch (_: Throwable) { null } ?: return emptyList()
     return voices
-      .filter { it.locale.language == "en" }
-      .sortedWith(compareByDescending<Voice> { it.quality }.thenBy { it.locale.country }.thenBy { it.name })
-      .take(20)
+      .filter { it.locale.language == "en" || it.locale.language == "ta" }
+      .sortedWith(
+        compareBy<Voice> { if (it.locale.language == "ta") 0 else 1 }
+          .thenByDescending { !it.isNetworkConnectionRequired }
+          .thenByDescending { it.quality }
+          .thenBy { it.locale.country }
+          .thenBy { it.name }
+      )
+      .take(28)
       .map { v ->
         mapOf(
           "name" to v.name,
@@ -118,6 +169,7 @@ class JarvisSpeechSpeaker(private val context: Context) {
 
   /**
    * Speaks text and blocks up to maxWaitSeconds so the background mic stays muted until finished.
+   * Dynamically switches between Tamil (ta-IN) and English voices per utterance script.
    */
   fun speakAndWait(text: String, maxWaitSeconds: Long = 45L) {
     val clean = text.trim()
@@ -131,6 +183,8 @@ class JarvisSpeechSpeaker(private val context: Context) {
     if (!isReady) return
 
     val cfg = JarvisPrefs.getConfig(context)
+    val useTamilVoice = containsTamilScript(clean) ||
+      (cfg.languageMode == "ta" && !clean.any { it in 'A'..'Z' || it in 'a'..'z' })
     val doneLatch = CountDownLatch(1)
     currentDoneCallback = { doneLatch.countDown() }
     isSpeaking = true
@@ -142,7 +196,7 @@ class JarvisSpeechSpeaker(private val context: Context) {
         doneLatch.countDown()
         return@post
       }
-      applyBestVoice(cfg.voiceName)
+      applyBestVoice(cfg.voiceName, forTamil = useTamilVoice)
       engine.setSpeechRate(cfg.speechRate)
       engine.setPitch(cfg.speechPitch)
       val id = UUID.randomUUID().toString()

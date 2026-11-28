@@ -3,6 +3,7 @@ package expo.modules.jarviscore
 import android.content.Context
 import android.util.Log
 import com.k2fsa.sherpa.onnx.FeatureConfig
+import com.k2fsa.sherpa.onnx.OfflineDolphinModelConfig
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineMoonshineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
@@ -11,60 +12,109 @@ import java.io.File
 import java.io.FileOutputStream
 
 /**
- * 100% offline speech-to-text backed by Sherpa-ONNX Moonshine Tiny EN int8.
+ * 100% offline speech-to-text supporting both:
+ * - "moonshine": Sherpa-ONNX Moonshine Tiny EN int8 (English Only mode)
+ * - "dolphin": Sherpa-ONNX Dolphin Base CTC Multi-Lang int8 (Tamil + English Auto/Tamil mode)
+ * Only one recognizer is kept in RAM at any time so 4 GB RAM devices stay smooth.
  */
 class JarvisOfflineStt(private val context: Context) {
   companion object {
     private const val TAG = "JarvisOfflineStt"
     private const val SAMPLE_RATE = 16000
-    private val ASSET_FILES = listOf(
+    private val MOONSHINE_FILES = listOf(
       "preprocess.onnx",
       "encode.int8.onnx",
       "uncached_decode.int8.onnx",
       "cached_decode.int8.onnx",
       "tokens.txt"
     )
+    private val DOLPHIN_FILES = listOf(
+      "model.int8.onnx",
+      "tokens.txt"
+    )
+    private val CONTROL_TAG_REGEX = Regex("<[^>]+>")
   }
 
   private var recognizer: OfflineRecognizer? = null
+  private var loadedEngine: String? = null
 
-  @Synchronized
-  fun ensureInitialized(): Boolean {
-    if (recognizer != null) return true
+  private fun desiredEngine(): String {
+    val mode = JarvisPrefs.getConfig(context).languageMode
+    return if (mode == "en") "moonshine" else "dolphin"
+  }
+
+  private fun hasBundledDolphin(): Boolean {
     return try {
-      val dir = ensureModelFiles()
-      val config = OfflineRecognizerConfig(
-        featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80, dither = 0.0f),
-        modelConfig = OfflineModelConfig(
-          moonshine = OfflineMoonshineModelConfig(
-            preprocessor = File(dir, "preprocess.onnx").absolutePath,
-            encoder = File(dir, "encode.int8.onnx").absolutePath,
-            uncachedDecoder = File(dir, "uncached_decode.int8.onnx").absolutePath,
-            cachedDecoder = File(dir, "cached_decode.int8.onnx").absolutePath
-          ),
-          tokens = File(dir, "tokens.txt").absolutePath,
-          numThreads = 2,
-          debug = false,
-          provider = "cpu"
-        )
-      )
-      recognizer = OfflineRecognizer(assetManager = null, config = config)
-      Log.i(TAG, "Offline Moonshine STT ready")
+      context.assets.open("asr_multi/model.int8.onnx").close()
       true
-    } catch (e: Throwable) {
-      Log.e(TAG, "Offline Moonshine STT init failed", e)
+    } catch (_: Throwable) {
       false
     }
   }
 
-  private fun ensureModelFiles(): File {
-    val dir = File(context.filesDir, "asr_moonshine_v1")
+  @Synchronized
+  fun ensureInitialized(): Boolean {
+    var target = desiredEngine()
+    if (target == "dolphin" && !hasBundledDolphin()) {
+      target = "moonshine"
+    }
+    if (recognizer != null && loadedEngine == target) return true
+    if (recognizer != null && loadedEngine != target) {
+      release()
+    }
+
+    return try {
+      val config = if (target == "dolphin") {
+        val dir = ensureAssetGroup("asr_multi", "asr_dolphin_v1", DOLPHIN_FILES)
+        OfflineRecognizerConfig(
+          featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80, dither = 0.0f),
+          modelConfig = OfflineModelConfig(
+            dolphin = OfflineDolphinModelConfig(
+              model = File(dir, "model.int8.onnx").absolutePath
+            ),
+            tokens = File(dir, "tokens.txt").absolutePath,
+            numThreads = 2,
+            debug = false,
+            provider = "cpu"
+          )
+        )
+      } else {
+        val dir = ensureAssetGroup("asr", "asr_moonshine_v1", MOONSHINE_FILES)
+        OfflineRecognizerConfig(
+          featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80, dither = 0.0f),
+          modelConfig = OfflineModelConfig(
+            moonshine = OfflineMoonshineModelConfig(
+              preprocessor = File(dir, "preprocess.onnx").absolutePath,
+              encoder = File(dir, "encode.int8.onnx").absolutePath,
+              uncachedDecoder = File(dir, "uncached_decode.int8.onnx").absolutePath,
+              cachedDecoder = File(dir, "cached_decode.int8.onnx").absolutePath
+            ),
+            tokens = File(dir, "tokens.txt").absolutePath,
+            numThreads = 2,
+            debug = false,
+            provider = "cpu"
+          )
+        )
+      }
+
+      recognizer = OfflineRecognizer(assetManager = null, config = config)
+      loadedEngine = target
+      Log.i(TAG, "Offline STT ready (engine=$target)")
+      true
+    } catch (e: Throwable) {
+      Log.e(TAG, "Offline STT ($target) init failed", e)
+      false
+    }
+  }
+
+  private fun ensureAssetGroup(assetFolder: String, destFolder: String, files: List<String>): File {
+    val dir = File(context.filesDir, destFolder)
     if (!dir.exists()) dir.mkdirs()
 
-    for (name in ASSET_FILES) {
+    for (name in files) {
       val dest = File(dir, name)
       if (!dest.exists() || dest.length() == 0L) {
-        context.assets.open("asr/$name").use { input ->
+        context.assets.open("$assetFolder/$name").use { input ->
           FileOutputStream(dest).use { output ->
             val buf = ByteArray(65536)
             while (true) {
@@ -90,8 +140,12 @@ class JarvisOfflineStt(private val context: Context) {
     return try {
       stream.acceptWaveform(floatSamples, SAMPLE_RATE)
       rec.decode(stream)
-      val text = rec.getResult(stream).text.trim()
-      text.ifBlank { null }
+      val raw = rec.getResult(stream).text
+      val cleaned = raw
+        .replace(CONTROL_TAG_REGEX, " ")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+      cleaned.ifBlank { null }
     } catch (e: Throwable) {
       Log.e(TAG, "Offline STT decode failed", e)
       null
@@ -110,5 +164,6 @@ class JarvisOfflineStt(private val context: Context) {
     } catch (_: Throwable) {
     }
     recognizer = null
+    loadedEngine = null
   }
 }

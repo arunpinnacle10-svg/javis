@@ -24,6 +24,7 @@ const JARVIS_ANDROID = path.join(ROOT, 'modules', 'jarvis-core', 'android');
 const ASSETS_DIR = path.join(JARVIS_ANDROID, 'src', 'main', 'assets');
 const KWS_DIR = path.join(ASSETS_DIR, 'kws');
 const ASR_DIR = path.join(ASSETS_DIR, 'asr');
+const ASR_MULTI_DIR = path.join(ASSETS_DIR, 'asr_multi');
 const SPEAKER_DIR = path.join(ASSETS_DIR, 'speaker');
 const LIBS_DIR = path.join(JARVIS_ANDROID, 'libs');
 const JNILIBS_ARM64_DIR = path.join(JARVIS_ANDROID, 'src', 'main', 'jniLibs', 'arm64-v8a');
@@ -40,6 +41,8 @@ const URLS = {
     'https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2',
   asrTar:
     'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-moonshine-tiny-en-int8.tar.bz2',
+  dolphinTar:
+    'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-dolphin-base-ctc-multi-lang-int8-2025-04-02.tar.bz2',
 };
 
 function hasFile(filePath, minBytes = 1024) {
@@ -281,6 +284,31 @@ async function ensureAsrModels(tmpDir) {
   }
 }
 
+async function ensureDolphinModels(tmpDir) {
+  const needed = ['model.int8.onnx', 'tokens.txt'];
+  if (needed.every((n) => hasFile(path.join(ASR_MULTI_DIR, n), 1024))) {
+    console.log('[jarvis-setup] Dolphin Tamil+English ASR models already present.');
+    return;
+  }
+
+  const tarPath = path.join(tmpDir, 'dolphin.tar.bz2');
+  const extDir = path.join(tmpDir, 'dolphin');
+  fs.mkdirSync(extDir, { recursive: true });
+  await downloadFile(URLS.dolphinTar, tarPath, 'Sherpa-ONNX Dolphin Tamil+English STT');
+  console.log('[jarvis-setup] Extracting Dolphin Tamil+English ASR model...');
+  execFileSync('tar', ['-xjf', tarPath, '-C', extDir], { stdio: 'inherit' });
+
+  const files = findFilesRecursive(extDir);
+  fs.mkdirSync(ASR_MULTI_DIR, { recursive: true });
+  for (const name of needed) {
+    const dest = path.join(ASR_MULTI_DIR, name);
+    if (hasFile(dest, 1024)) continue;
+    const hit = files.find((f) => path.basename(f) === name);
+    if (!hit) throw new Error(`Missing ${name} in extracted Dolphin archive`);
+    fs.copyFileSync(hit, dest);
+  }
+}
+
 async function main() {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-assets-'));
   try {
@@ -289,6 +317,7 @@ async function main() {
     await ensureSherpaNative(tmpDir);
     await ensureKwsModels(tmpDir);
     await ensureAsrModels(tmpDir);
+    await ensureDolphinModels(tmpDir);
     console.log('[jarvis-setup] All offline models & Sherpa-ONNX native assets are ready.');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

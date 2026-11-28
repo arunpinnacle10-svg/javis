@@ -16,7 +16,7 @@ data class BrainResult(
 )
 
 object JarvisBrain {
-  private val SYSTEM_INSTRUCTIONS = """
+  private val BASE_SYSTEM_INSTRUCTIONS = """
 You are JARVIS, a warm, witty, friendly humanoid AI mobile companion inside the user's Android phone.
 Speak naturally like an intelligent human co-pilot: upbeat, conversational, reassuring, and concise (usually 1-3 crisp sentences, or a smooth friendly briefing when summarizing news or diagnostics). Avoid robotic markdown bullets in spoken replies.
 
@@ -50,7 +50,7 @@ Available action types:
 - {"type":"speed_test"}
 - {"type":"diagnose_phone"}
 - {"type":"auto_fix"}
-- {"type":"read_news","category":"general|tech|world|business|science|india","limit":5}
+- {"type":"read_news","category":"general|tech|world|business|science|india|tamil","limit":5}
 - {"type":"read_notifications"}
 - {"type":"reply_notification","target":"sender or app","text":"reply text"}
 - {"type":"read_screen"}
@@ -59,12 +59,24 @@ Available action types:
 If you need live screen nodes, news, speed test, diagnostics, or web facts before giving your final reply, put that inspection action in "actions" first and the runtime will give you the result in the next step. Only run actions the user asked for.
 """.trimIndent()
 
-  private val OFFLINE_LLM_SYSTEM = """
+  private val BASE_OFFLINE_LLM_SYSTEM = """
 You are JARVIS, a friendly, smart mobile assistant running locally offline on an Android phone.
 Reply concisely in 1-2 natural friendly sentences.
 If the user asks to perform a phone action, respond ONLY with JSON: {"reply":"...","actions":[{"type":"..."}]}.
 Otherwise reply in plain friendly text or JSON {"reply":"...","actions":[]}.
 """.trimIndent()
+
+  private fun languageRule(mode: String): String = when (mode) {
+    "ta" -> "Language rule: Always understand Tamil and English, and write your \"reply\" strictly in warm, natural spoken Tamil script (தமிழ்) using simple everyday Tamil words. Keep JSON field keys and action types in English."
+    "en" -> "Language rule: Respond in natural, friendly English."
+    else -> "Language rule: Support BOTH Tamil and English seamlessly (including Tanglish like \"torch podu\" or \"news padi\"). When the user speaks or writes in Tamil or Tanglish, reply in warm natural spoken Tamil script (தமிழ்); when they use English, reply in English."
+  }
+
+  private fun systemInstructionsFor(cfg: JarvisConfig): String =
+    "$BASE_SYSTEM_INSTRUCTIONS\n\n${languageRule(cfg.languageMode)}"
+
+  private fun offlineSystemFor(cfg: JarvisConfig): String =
+    "$BASE_OFFLINE_LLM_SYSTEM\n${languageRule(cfg.languageMode)}"
 
   fun processText(context: Context, userText: String, source: String = "text"): BrainResult {
     val clean = userText.trim()
@@ -93,7 +105,7 @@ Otherwise reply in plain friendly text or JSON {"reply":"...","actions":[]}.
     if (cloudResult != null) return cloudResult
 
     // 2. Fallback or explicit offline mode: RAM-aware on-device Qwen2.5 GGUF LLM (0.5B / 1.5B)
-    val offlineLlmReply = runOfflineLlm(context, clean, contextInfo)
+    val offlineLlmReply = runOfflineLlm(context, cfg, clean, contextInfo)
     if (offlineLlmReply != null) return offlineLlmReply
 
     // 3. Final live web answer fallback if online & no LLM ready yet
@@ -120,7 +132,7 @@ Otherwise reply in plain friendly text or JSON {"reply":"...","actions":[]}.
     }
 
     if (cfg.groqApiKey.isNotBlank() && (cfg.aiProvider == "groq" || cfg.aiProvider == "hybrid")) {
-      val transcript = transcribeGroqWhisper(cfg.groqApiKey, wavBytes)
+      val transcript = transcribeGroqWhisper(cfg.groqApiKey, wavBytes, cfg.languageMode)
       if (!transcript.isNullOrBlank()) {
         val offline = tryOfflineCommand(context, transcript)
         if (offline != null) return offline
@@ -137,9 +149,14 @@ Otherwise reply in plain friendly text or JSON {"reply":"...","actions":[]}.
     return null
   }
 
-  private fun runOfflineLlm(context: Context, userQuery: String, deviceContext: String): BrainResult? {
+  private fun runOfflineLlm(
+    context: Context,
+    cfg: JarvisConfig,
+    userQuery: String,
+    deviceContext: String
+  ): BrainResult? {
     val fullPrompt = "Phone context:\n${deviceContext.take(450)}\n\nUser: $userQuery"
-    val raw = JarvisOfflineLlmBridge.queryOfflineLlm(context, fullPrompt, OFFLINE_LLM_SYSTEM) ?: return null
+    val raw = JarvisOfflineLlmBridge.queryOfflineLlm(context, fullPrompt, offlineSystemFor(cfg)) ?: return null
     val parsed = parseJsonObject(raw)
     if (parsed == null) {
       val cleaned = raw.trim().take(420)
@@ -156,12 +173,27 @@ Otherwise reply in plain friendly text or JSON {"reply":"...","actions":[]}.
     return BrainResult(userQuery, reply, executed)
   }
 
+  private fun isTamilOrTanglish(raw: String, mode: String): Boolean {
+    if (mode == "ta") return true
+    if (raw.any { it in '\u0B80'..'\u0BFF' }) return true
+    val q = raw.lowercase()
+    return q.contains("pannu") || q.contains("podu") || q.contains("padi") ||
+      q.contains("thira") || q.contains("kootu") || q.contains("korai") ||
+      q.contains("evlo") || q.contains("enna") || q.contains("seithi") ||
+      q.contains("satham") || q.contains("vegam")
+  }
+
+  private fun localizedReply(taText: String, enText: String, tamil: Boolean): String =
+    if (tamil) taText else enText
+
   /**
-   * Zero-latency offline parser for common A-to-Z phone controls, diagnostics, speed test, and news.
+   * Zero-latency offline parser for English, Tamil (தமிழ்), and Tanglish commands.
    */
   fun tryOfflineCommand(context: Context, raw: String): BrainResult? {
     val q = raw.trim().lowercase()
     val actions = mutableListOf<String>()
+    val cfg = JarvisPrefs.getConfig(context)
+    val tamil = isTamilOrTanglish(raw, cfg.languageMode)
 
     fun exec(jsonStr: String, spokenOverride: String? = null): BrainResult {
       val out = JarvisActionExecutor.execute(context, JSONObject(jsonStr))
@@ -171,82 +203,175 @@ Otherwise reply in plain friendly text or JSON {"reply":"...","actions":[]}.
     }
 
     return when {
-      q.contains("speed test") || q.contains("internet speed") || q.contains("network speed") || q.contains("wifi speed") ->
-        exec("""{"type":"speed_test"}""")
+      q.contains("speed test") || q.contains("internet speed") || q.contains("network speed") ||
+        q.contains("wifi speed") || q.contains("net speed") || q.contains("ஸ்பீட்") ||
+        q.contains("வேகம்") || q.contains("நெட் வேகம்") -> {
+        val out = JarvisActionExecutor.execute(context, JSONObject("""{"type":"speed_test"}"""))
+        actions.add("${out.name}: ${if (out.success) "OK" else "FAIL"}")
+        val msg = if (tamil) {
+          "இன்டர்நெட் வேக சோதனை முடிந்தது. ${out.message}"
+        } else out.message
+        BrainResult(raw, msg, actions)
+      }
 
       q.contains("fix my phone") || q.contains("auto fix") || q.contains("auto resolve") ||
-        q.contains("resolve issue") || q.contains("fix problem") || q.contains("clean cache") ->
-        exec("""{"type":"auto_fix"}""")
+        q.contains("resolve issue") || q.contains("fix problem") || q.contains("clean cache") ||
+        q.contains("fix pannu") || q.contains("சரி செய்") || q.contains("சரி பண்ணு") ||
+        q.contains("கேஷ் கிளியர்") -> {
+        val out = JarvisActionExecutor.execute(context, JSONObject("""{"type":"auto_fix"}"""))
+        actions.add("${out.name}: ${if (out.success) "OK" else "FAIL"}")
+        val msg = if (tamil) "உங்கள் போன் பிரச்சனைகளை சரி செய்துவிட்டேன். ${out.message}" else out.message
+        BrainResult(raw, msg, actions)
+      }
 
       q.contains("diagnose") || q.contains("phone problem") || q.contains("where is the problem") ||
         q.contains("where is problem") || q.contains("check health") || q.contains("system check") ||
-        q.contains("mobile issue") ->
-        exec("""{"type":"diagnose_phone"}""")
+        q.contains("mobile issue") || q.contains("போன் செக்") || q.contains("போன் பிரச்சனை") ||
+        q.contains("பிரச்சனை") || q.contains("செக் பண்ணு") -> {
+        val out = JarvisActionExecutor.execute(context, JSONObject("""{"type":"diagnose_phone"}"""))
+        actions.add("${out.name}: ${if (out.success) "OK" else "FAIL"}")
+        val msg = if (tamil) "உங்கள் போன் முழு சோதனை முடிந்தது. ${out.message}" else out.message
+        BrainResult(raw, msg, actions)
+      }
 
-      q == "go home" || q == "home" || q == "home screen" ->
-        exec("""{"type":"system_action","action":"home"}""", "Heading back to your home screen.")
+      q == "go home" || q == "home" || q == "home screen" || q.contains("ஹோம்") ->
+        exec(
+          """{"type":"system_action","action":"home"}""",
+          localizedReply("ஹோம் திரைக்குச் செல்கிறேன்.", "Heading back to your home screen.", tamil)
+        )
 
-      q == "go back" || q == "back" ->
-        exec("""{"type":"system_action","action":"back"}""", "Going back one step.")
+      q == "go back" || q == "back" || q.contains("பின்னால்") || q.contains("பின் செல்ல") ->
+        exec(
+          """{"type":"system_action","action":"back"}""",
+          localizedReply("ஒரு படி பின்னால் செல்கிறேன்.", "Going back one step.", tamil)
+        )
 
-      q == "recent apps" || q == "show recents" || q == "recents" ->
-        exec("""{"type":"system_action","action":"recents"}""", "Showing your recent apps.")
+      q == "recent apps" || q == "show recents" || q == "recents" || q.contains("ரீசன்ட்") ->
+        exec(
+          """{"type":"system_action","action":"recents"}""",
+          localizedReply("சமீபத்திய ஆப்களைக் காட்டுகிறேன்.", "Showing your recent apps.", tamil)
+        )
 
-      q == "take screenshot" || q == "screenshot" ->
-        exec("""{"type":"system_action","action":"screenshot"}""", "Got it, capturing your screen now.")
+      q == "take screenshot" || q == "screenshot" || q.contains("ஸ்கிரீன்ஷாட்") ->
+        exec(
+          """{"type":"system_action","action":"screenshot"}""",
+          localizedReply("ஸ்கிரீன்ஷாட் எடுக்கிறேன்.", "Got it, capturing your screen now.", tamil)
+        )
 
-      q == "lock phone" || q == "lock screen" || q == "turn off screen" ->
-        exec("""{"type":"system_action","action":"lock_screen"}""", "Locking your phone.")
+      q == "lock phone" || q == "lock screen" || q == "turn off screen" ||
+        q.contains("போன் லாக்") || q.contains("லாக் செய்") || q.contains("screen lock") ->
+        exec(
+          """{"type":"system_action","action":"lock_screen"}""",
+          localizedReply("உங்கள் போனை லாக் செய்கிறேன்.", "Locking your phone.", tamil)
+        )
 
-      q == "open notifications" || q == "show notifications" ->
-        exec("""{"type":"system_action","action":"notifications"}""", "Pulling down notifications.")
+      q == "open notifications" || q == "show notifications" || q.contains("நோட்டிபிகேஷன் காட்டு") ->
+        exec(
+          """{"type":"system_action","action":"notifications"}""",
+          localizedReply("நோட்டிபிகேஷன் பட்டியைத் திறக்கிறேன்.", "Pulling down notifications.", tamil)
+        )
 
       q == "quick settings" || q == "open quick settings" ->
-        exec("""{"type":"system_action","action":"quick_settings"}""", "Opening quick settings.")
+        exec(
+          """{"type":"system_action","action":"quick_settings"}""",
+          localizedReply("குயிக் செட்டிங்ஸ் திறக்கிறேன்.", "Opening quick settings.", tamil)
+        )
 
-      q.contains("sos") || q.contains("flash blink") || q.contains("blink flash") || q.contains("strobe") ->
-        exec("""{"type":"flashlight","state":"${if (q.contains("sos")) "sos" else "blink"}"}""")
+      q.contains("sos") || q.contains("flash blink") || q.contains("blink flash") ||
+        q.contains("strobe") || q.contains("அவசர லைட்") ->
+        exec(
+          """{"type":"flashlight","state":"${if (q.contains("sos") || q.contains("அவசர")) "sos" else "blink"}"}""",
+          if (tamil) "அவசர ஃபிளாஷ்லைட் சிக்னலை இயக்கிவிட்டேன்." else null
+        )
 
-      q.contains("flashlight on") || q.contains("torch on") || q == "turn on light" || q == "flash on" ->
-        exec("""{"type":"flashlight","state":"on"}""")
+      q.contains("flashlight on") || q.contains("torch on") || q == "turn on light" ||
+        q == "flash on" || q.contains("torch podu") || q.contains("light podu") ||
+        q.contains("டார்ச் ஆன்") || q.contains("டார்ச் போடு") || q.contains("லைட் ஆன்") ||
+        q.contains("லைட் போடு") || q.contains("ஃபிளாஷ் ஆன்") ->
+        exec(
+          """{"type":"flashlight","state":"on"}""",
+          if (tamil) "டார்ச் லைட் ஆன் செய்துவிட்டேன்." else null
+        )
 
-      q.contains("flashlight off") || q.contains("torch off") || q == "turn off light" || q == "flash off" ->
-        exec("""{"type":"flashlight","state":"off"}""")
+      q.contains("flashlight off") || q.contains("torch off") || q == "turn off light" ||
+        q == "flash off" || q.contains("light off") || q.contains("டார்ச் ஆஃப்") ||
+        q.contains("டார்ச் நிறுத்து") || q.contains("லைட் ஆஃப்") || q.contains("லைட் நிறுத்து") ||
+        q.contains("ஃபிளாஷ் ஆஃப்") ->
+        exec(
+          """{"type":"flashlight","state":"off"}""",
+          if (tamil) "டார்ச் லைட் ஆஃப் செய்துவிட்டேன்." else null
+        )
 
-      q == "toggle flashlight" || q == "flashlight" || q == "flash" ->
-        exec("""{"type":"flashlight","state":"toggle"}""")
+      q == "toggle flashlight" || q == "flashlight" || q == "flash" || q == "டார்ச்" ->
+        exec(
+          """{"type":"flashlight","state":"toggle"}""",
+          if (tamil) "டார்ச் லைட் நிலையை மாற்றிவிட்டேன்." else null
+        )
 
-      q == "volume up" || q == "increase volume" ->
-        exec("""{"type":"volume","action":"up"}""")
+      q == "volume up" || q == "increase volume" || q.contains("satham kootu") ||
+        q.contains("volume ethu") || q.contains("சத்தம் கூட்டு") || q.contains("வால்யூம் கூட்டு") ->
+        exec(
+          """{"type":"volume","action":"up"}""",
+          localizedReply("ஒலி அளவை அதிகப்படுத்திவிட்டேன்.", "Turned volume up.", tamil)
+        )
 
-      q == "volume down" || q == "decrease volume" ->
-        exec("""{"type":"volume","action":"down"}""")
+      q == "volume down" || q == "decrease volume" || q.contains("satham korai") ||
+        q.contains("சத்தம் குறை") || q.contains("வால்யூம் குறை") ->
+        exec(
+          """{"type":"volume","action":"down"}""",
+          localizedReply("ஒலி அளவை குறைத்துவிட்டேன்.", "Turned volume down.", tamil)
+        )
 
-      q == "mute" || q == "mute volume" ->
-        exec("""{"type":"volume","action":"mute"}""")
+      q == "mute" || q == "mute volume" || q.contains("மியூட்") || q.contains("சத்தம் நிறுத்து") ->
+        exec(
+          """{"type":"volume","action":"mute"}""",
+          localizedReply("போனை மியூட் செய்துவிட்டேன்.", "Muted device sound.", tamil)
+        )
 
-      q == "unmute" || q == "unmute volume" ->
-        exec("""{"type":"volume","action":"unmute"}""")
+      q == "unmute" || q == "unmute volume" || q.contains("சத்தம் ஆன்") ->
+        exec(
+          """{"type":"volume","action":"unmute"}""",
+          localizedReply("ஒலியை மீண்டும் இயக்கிவிட்டேன்.", "Unmuted volume.", tamil)
+        )
 
-      q == "scroll down" ->
+      q == "scroll down" || q.contains("கீழே செல்") ->
         exec("""{"type":"scroll","direction":"down"}""")
 
-      q == "scroll up" ->
+      q == "scroll up" || q.contains("மேலே செல்") ->
         exec("""{"type":"scroll","direction":"up"}""")
 
-      q.contains("battery") || q == "device status" || q == "what time is it" || q == "time" ->
-        exec("""{"type":"device_status"}""")
+      q.contains("battery") || q == "device status" || q == "what time is it" || q == "time" ||
+        q.contains("பேட்டரி") || q.contains("நேரம்") || q.contains("டைம்") -> {
+        val st = JarvisDeviceActions.getDeviceStatus(context)
+        val pct = st["batteryPercent"]
+        val net = st["network"]
+        val dt = st["dateTime"]
+        actions.add("device_status")
+        val reply = localizedReply(
+          "உங்கள் பேட்டரி $pct சதவீதம் உள்ளது. நெட்வொர்க் $net. தற்போதைய நேரம் $dt.",
+          "Battery is $pct%, network is $net, and the time is $dt.",
+          tamil
+        )
+        BrainResult(raw, reply, actions)
+      }
 
-      q == "read notifications" || q == "check notifications" || q == "any notifications" ->
+      q == "read notifications" || q == "check notifications" || q == "any notifications" ||
+        q.contains("நோட்டிபிகேஷன் படி") ->
         exec("""{"type":"read_notifications"}""")
 
-      q == "read news" || q == "news" || q == "latest news" || q == "headlines" || q == "read the news" -> {
-        val cat = JarvisPrefs.getConfig(context).newsCategory
+      q == "read news" || q == "news" || q == "latest news" || q == "headlines" ||
+        q == "read the news" || q.contains("news padi") || q.contains("seithi") ||
+        q.contains("செய்தி") || q.contains("நியூஸ்") -> {
+        val cat = if (tamil || q.contains("tamil") || q.contains("தமிழ்")) "tamil" else cfg.newsCategory
         val out = JarvisActionExecutor.execute(context, JSONObject("""{"type":"read_news","category":"$cat","limit":4}"""))
         actions.add(out.name)
         val spoken = if (out.success && !out.observation.isNullOrBlank()) {
-          "Sure thing! Here is your friendly $cat news briefing. " +
-            out.observation.lines().take(4).joinToString(" Next up: ")
+          val prefix = if (tamil || cat == "tamil") {
+            "இதோ இன்றைய முக்கிய தமிழ் செய்திகள். "
+          } else {
+            "Sure thing! Here is your friendly $cat news briefing. "
+          }
+          prefix + out.observation.lines().take(4).joinToString(if (tamil) " அடுத்த செய்தி: " else " Next up: ")
         } else {
           out.message
         }
@@ -263,6 +388,24 @@ Otherwise reply in plain friendly text or JSON {"reply":"...","actions":[]}.
           "accessibility settings" -> exec("""{"type":"open_settings","panel":"accessibility"}""")
           else -> exec("""{"type":"open_app","app":${JSONObject.quote(target)}}""")
         }
+      }
+
+      q.endsWith(" open pannu") || q.endsWith(" திற") || q.endsWith(" ஓபன் பண்ணு") -> {
+        val target = raw.trim()
+          .replace(Regex("(?i)(open pannu|ஓபன் பண்ணு|திற)$"), "")
+          .trim()
+        if (target.isNotEmpty()) {
+          exec("""{"type":"open_app","app":${JSONObject.quote(target)}}""")
+        } else null
+      }
+
+      q.endsWith(" call pannu") || q.endsWith(" கால் பண்ணு") || q.endsWith(" போன் பண்ணு") -> {
+        val target = raw.trim()
+          .replace(Regex("(?i)(call pannu|கால் பண்ணு|போன் பண்ணு|க்கு|ku)$"), "")
+          .trim()
+        if (target.isNotEmpty()) {
+          exec("""{"type":"call","target":${JSONObject.quote(target)},"direct":true}""")
+        } else null
       }
 
       q.startsWith("search for ") || q.startsWith("google ") -> {
@@ -351,20 +494,27 @@ Recent Notifications: $notifs
   }
 
   private fun callAiProvider(cfg: JarvisConfig, prompt: String, wavBytes: ByteArray?): String? {
+    val sysPrompt = systemInstructionsFor(cfg)
     return when {
       (cfg.aiProvider == "gemini" || cfg.aiProvider == "hybrid") && cfg.geminiApiKey.isNotBlank() ->
-        callGemini(cfg.geminiApiKey, cfg.geminiModel, prompt, wavBytes)
+        callGemini(cfg.geminiApiKey, cfg.geminiModel, sysPrompt, prompt, wavBytes)
       cfg.aiProvider == "groq" && cfg.groqApiKey.isNotBlank() ->
-        callGroqChat(cfg.groqApiKey, cfg.groqModel, prompt)
+        callGroqChat(cfg.groqApiKey, cfg.groqModel, sysPrompt, prompt)
       cfg.geminiApiKey.isNotBlank() ->
-        callGemini(cfg.geminiApiKey, cfg.geminiModel, prompt, wavBytes)
+        callGemini(cfg.geminiApiKey, cfg.geminiModel, sysPrompt, prompt, wavBytes)
       cfg.groqApiKey.isNotBlank() ->
-        callGroqChat(cfg.groqApiKey, cfg.groqModel, prompt)
+        callGroqChat(cfg.groqApiKey, cfg.groqModel, sysPrompt, prompt)
       else -> null
     }
   }
 
-  private fun callGemini(apiKey: String, model: String, prompt: String, wavBytes: ByteArray?): String? {
+  private fun callGemini(
+    apiKey: String,
+    model: String,
+    systemInstruction: String,
+    prompt: String,
+    wavBytes: ByteArray?
+  ): String? {
     val modelsToTry = listOf(model, "gemini-2.5-flash", "gemini-2.0-flash").distinct()
     for (m in modelsToTry) {
       try {
@@ -384,7 +534,7 @@ Recent Notifications: $notifs
         }
 
         val body = JSONObject()
-          .put("system_instruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", SYSTEM_INSTRUCTIONS))))
+          .put("system_instruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemInstruction))))
           .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
           .put(
             "generationConfig",
@@ -423,7 +573,12 @@ Recent Notifications: $notifs
     return null
   }
 
-  private fun callGroqChat(apiKey: String, model: String, prompt: String): String? {
+  private fun callGroqChat(
+    apiKey: String,
+    model: String,
+    systemInstruction: String,
+    prompt: String
+  ): String? {
     val modelsToTry = listOf(model, "llama-3.3-70b-versatile", "llama-3.1-8b-instant").distinct()
     for (m in modelsToTry) {
       try {
@@ -435,7 +590,7 @@ Recent Notifications: $notifs
           .put(
             "messages",
             JSONArray()
-              .put(JSONObject().put("role", "system").put("content", SYSTEM_INSTRUCTIONS))
+              .put(JSONObject().put("role", "system").put("content", systemInstruction))
               .put(JSONObject().put("role", "user").put("content", prompt))
           )
 
@@ -468,7 +623,11 @@ Recent Notifications: $notifs
     return null
   }
 
-  private fun transcribeGroqWhisper(apiKey: String, wavBytes: ByteArray): String? {
+  private fun transcribeGroqWhisper(
+    apiKey: String,
+    wavBytes: ByteArray,
+    languageMode: String = "auto"
+  ): String? {
     return try {
       val boundary = "----JarvisAudioBoundary${System.currentTimeMillis()}"
       val url = URL("https://api.groq.com/openai/v1/audio/transcriptions")
@@ -485,6 +644,12 @@ Recent Notifications: $notifs
         out.writeBytes("--$boundary\r\n")
         out.writeBytes("Content-Disposition: form-data; name=\"model\"\r\n\r\n")
         out.writeBytes("whisper-large-v3-turbo\r\n")
+
+        if (languageMode == "ta" || languageMode == "en") {
+          out.writeBytes("--$boundary\r\n")
+          out.writeBytes("Content-Disposition: form-data; name=\"language\"\r\n\r\n")
+          out.writeBytes("$languageMode\r\n")
+        }
 
         out.writeBytes("--$boundary\r\n")
         out.writeBytes("Content-Disposition: form-data; name=\"response_format\"\r\n\r\n")

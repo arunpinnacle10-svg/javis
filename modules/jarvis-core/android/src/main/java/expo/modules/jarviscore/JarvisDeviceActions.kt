@@ -347,7 +347,18 @@ object JarvisDeviceActions {
       "airplane" -> Settings.ACTION_AIRPLANE_MODE_SETTINGS
       "overlay" -> Settings.ACTION_MANAGE_OVERLAY_PERMISSION
       "app_info" -> Settings.ACTION_APPLICATION_DETAILS_SETTINGS
+      "tts_install" -> "com.android.settings.TTS_SETTINGS"
       else -> Settings.ACTION_SETTINGS
+    }
+    if (panel.lowercase() == "tts_install") {
+      try {
+        val installIntent = Intent(android.speech.tts.TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA).apply {
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(installIntent)
+        return true to "Opened TTS voice data installer."
+      } catch (_: Throwable) {
+      }
     }
     return try {
       val intent = Intent(action).apply {
@@ -466,6 +477,7 @@ object JarvisDeviceActions {
       "business" -> "https://feeds.bbci.co.uk/news/business/rss.xml"
       "science" -> "https://feeds.bbci.co.uk/news/science_and_environment/rss.xml"
       "india" -> "https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en"
+      "tamil" -> "https://news.google.com/rss?hl=ta&gl=IN&ceid=IN:ta"
       else -> "https://feeds.bbci.co.uk/news/rss.xml"
     }
     return fetchRssFeed(feedUrl, category, limit)

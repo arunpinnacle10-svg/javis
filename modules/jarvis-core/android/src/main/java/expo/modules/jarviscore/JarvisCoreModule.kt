@@ -93,6 +93,7 @@ class JarvisCoreModule : Module() {
       } else false
 
       val device = JarvisDeviceActions.getDeviceStatus(context)
+        .plus("hasTamilTts" to (speaker?.hasTamilVoice() ?: false))
 
       mapOf(
         "serviceRunning" to JarvisEventBus.isServiceRunning,

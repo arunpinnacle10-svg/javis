@@ -22,7 +22,8 @@ data class JarvisConfig(
   val keepCpuAwake: Boolean,
   val offlineModelTier: String, // "auto" | "0.5b" | "1.5b"
   val voiceBiometricsEnabled: Boolean,
-  val voiceMatchThreshold: Float
+  val voiceMatchThreshold: Float,
+  val languageMode: String // "auto" (Both EN+TA) | "en" | "ta"
 )
 
 object JarvisPrefs {
@@ -52,7 +53,8 @@ object JarvisPrefs {
       keepCpuAwake = p.getBoolean("keepCpuAwake", true),
       offlineModelTier = p.getString("offlineModelTier", "auto") ?: "auto",
       voiceBiometricsEnabled = p.getBoolean("voiceBiometricsEnabled", false),
-      voiceMatchThreshold = p.getFloat("voiceMatchThreshold", 0.52f)
+      voiceMatchThreshold = p.getFloat("voiceMatchThreshold", 0.52f),
+      languageMode = p.getString("languageMode", "auto") ?: "auto"
     )
   }
 
@@ -80,6 +82,11 @@ object JarvisPrefs {
     }
     map["voiceBiometricsEnabled"]?.let { if (it is Boolean) editor.putBoolean("voiceBiometricsEnabled", it) }
     map["voiceMatchThreshold"]?.let { if (it is Number) editor.putFloat("voiceMatchThreshold", it.toFloat().coerceIn(0.30f, 0.85f)) }
+    map["languageMode"]?.let {
+      if (it is String && it in setOf("auto", "en", "ta")) {
+        editor.putString("languageMode", it)
+      }
+    }
     editor.apply()
     return getConfig(context)
   }
@@ -102,7 +109,8 @@ object JarvisPrefs {
     "keepCpuAwake" to config.keepCpuAwake,
     "offlineModelTier" to config.offlineModelTier,
     "voiceBiometricsEnabled" to config.voiceBiometricsEnabled,
-    "voiceMatchThreshold" to config.voiceMatchThreshold.toDouble()
+    "voiceMatchThreshold" to config.voiceMatchThreshold.toDouble(),
+    "languageMode" to config.languageMode
   )
 
   fun setAlwaysAwake(context: Context, enabled: Boolean) {

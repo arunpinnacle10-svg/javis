@@ -20,8 +20,15 @@ import {
   AiProvider,
   JarvisConfig,
   JarvisCore,
+  JarvisLanguageMode,
   OfflineModelTier,
 } from '../../modules/jarvis-core';
+
+const LANGUAGE_MODES: { key: JarvisLanguageMode; label: string }[] = [
+  { key: 'auto', label: 'Both (EN + தமிழ்)' },
+  { key: 'en', label: 'English' },
+  { key: 'ta', label: 'தமிழ் (Tamil)' },
+];
 
 const MODEL_TIERS: { key: OfflineModelTier; label: string }[] = [
   { key: 'auto', label: 'Auto (By RAM)' },
@@ -54,6 +61,7 @@ const PROVIDERS: { key: AiProvider; label: string; sub: string }[] = [
 
 export default function AiSettingsScreen() {
   const {
+    status,
     config,
     offlineModel,
     modelExtractPercent,
@@ -95,9 +103,10 @@ export default function AiSettingsScreen() {
       offlineModelTier: form.offlineModelTier,
       voiceBiometricsEnabled: form.voiceBiometricsEnabled,
       voiceMatchThreshold: form.voiceMatchThreshold,
+      languageMode: form.languageMode,
     });
     setDraft({});
-    Alert.alert('Saved', 'Jarvis AI, voice biometrics, and speech settings updated.');
+    Alert.alert('Saved', 'Jarvis AI, language, voice biometrics, and speech settings updated.');
   };
 
   const handleToggleBiometrics = (nextVal: boolean) => {
@@ -378,16 +387,72 @@ export default function AiSettingsScreen() {
           />
         </View>
 
+        <Text style={styles.sectionLabel}>VOICE LANGUAGE (ENGLISH + தமிழ்)</Text>
+        <View style={styles.card}>
+          <Text style={styles.fieldLabel}>
+            Active Mode:{' '}
+            {form.languageMode === 'auto'
+              ? 'Both Tamil & English (Dolphin Offline + Bilingual Gemini/Groq)'
+              : form.languageMode === 'ta'
+                ? 'Tamil Priority (தமிழ்)'
+                : 'English Only (Moonshine Offline)'}
+          </Text>
+          <View style={styles.sensBtns}>
+            {LANGUAGE_MODES.map((m) => {
+              const active = form.languageMode === m.key;
+              return (
+                <Pressable
+                  key={m.key}
+                  onPress={() => {
+                    patchField('languageMode', m.key);
+                    void updateSettings({ languageMode: m.key });
+                  }}
+                  style={[styles.sensChip, active && styles.sensChipActive]}>
+                  <Text style={[styles.sensChipText, active && { color: JarvisTheme.cyan }]}>
+                    {m.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+          <View style={styles.downloadRow}>
+            <Text style={styles.toggleDesc}>
+              {status.device.hasTamilTts || voices.some((v) => v.locale.startsWith('ta'))
+                ? '• Phone Tamil (ta-IN) TTS voice ready'
+                : '• Tamil TTS voice pack missing — tap to install free Google Tamil voice'}
+            </Text>
+            <Pressable
+              onPress={() => void JarvisCore.openPermissionScreen('tts_install')}
+              style={styles.speakerAddBtn}>
+              <Text style={styles.speakerAddText}>TTS Voices</Text>
+            </Pressable>
+          </View>
+        </View>
+
         <Text style={styles.sectionLabel}>HUMANOID VOICE & SPEECH STYLE</Text>
         <View style={styles.card}>
           <View style={styles.voiceTopRow}>
             <Text style={styles.fieldLabel}>
               Speed {form.speechRate.toFixed(2)}x • Pitch {form.speechPitch.toFixed(2)}
             </Text>
-            <Pressable onPress={() => void handleTestVoice()} style={styles.testVoiceBtn}>
-              <MaterialCommunityIcons name="volume-high" size={14} color={JarvisTheme.bg} />
-              <Text style={styles.testVoiceText}>Test Voice</Text>
-            </Pressable>
+            <View style={styles.testVoiceGroup}>
+              <Pressable
+                onPress={() => void handleTestVoice()}
+                style={styles.testVoiceBtn}>
+                <MaterialCommunityIcons name="volume-high" size={14} color={JarvisTheme.bg} />
+                <Text style={styles.testVoiceText}>Test EN</Text>
+              </Pressable>
+              <Pressable
+                onPress={() =>
+                  void JarvisCore.speakText(
+                    'வணக்கம்! ஜார்விஸ் தயாராக உள்ளது. உங்கள் போனைக் கட்டுப்படுத்த என்ன உதவி வேண்டும்?'
+                  )
+                }
+                style={styles.testVoiceBtn}>
+                <MaterialCommunityIcons name="volume-high" size={14} color={JarvisTheme.bg} />
+                <Text style={styles.testVoiceText}>Test தமிழ்</Text>
+              </Pressable>
+            </View>
           </View>
 
           <View style={styles.sensBtns}>
@@ -796,6 +861,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 8,
+  },
+  testVoiceGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   testVoiceBtn: {
     flexDirection: 'row',

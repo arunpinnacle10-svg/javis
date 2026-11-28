@@ -10,8 +10,9 @@ export type JarvisState =
   | 'error';
 
 export type AiProvider = 'hybrid' | 'gemini' | 'groq' | 'offline';
-export type NewsCategory = 'general' | 'tech' | 'world' | 'business' | 'science' | 'india';
+export type NewsCategory = 'general' | 'tech' | 'world' | 'business' | 'science' | 'india' | 'tamil';
 export type OfflineModelTier = 'auto' | '0.5b' | '1.5b';
+export type JarvisLanguageMode = 'auto' | 'en' | 'ta';
 
 export interface JarvisConfig {
   alwaysAwake: boolean;
@@ -32,6 +33,7 @@ export interface JarvisConfig {
   offlineModelTier: OfflineModelTier;
   voiceBiometricsEnabled: boolean;
   voiceMatchThreshold: number;
+  languageMode: JarvisLanguageMode;
 }
 
 export interface JarvisPermissionsStatus {
@@ -54,6 +56,7 @@ export interface JarvisDeviceStatus {
   torchOn: boolean;
   accessibilityConnected: boolean;
   notificationsConnected: boolean;
+  hasTamilTts?: boolean;
 }
 
 export interface JarvisStatus {
@@ -281,6 +284,7 @@ const FALLBACK_CONFIG: JarvisConfig = {
   offlineModelTier: 'auto',
   voiceBiometricsEnabled: false,
   voiceMatchThreshold: 0.52,
+  languageMode: 'auto',
 };
 
 const FALLBACK_STATUS: JarvisStatus = {

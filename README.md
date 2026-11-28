@@ -7,7 +7,9 @@ An Iron Man J.A.R.V.I.S.-inspired personal AI assistant for Android (`com.jarvis
 ## Key Capabilities
 
 - **Always-Awake Offline Wake Word:** Continuously listens for `"Hey Jarvis"`, `"Okay Jarvis"`, and `"Jarvis"` via a Foreground Microphone Service (`Sherpa-ONNX` Zipformer KWS), including boot auto-start (`JarvisBootReceiver`) and Digital Assistant role support (`JarvisAssistActivity`).
-- **100% Offline Speech-to-Text + Humanoid TTS:** On-device `Sherpa-ONNX` Moonshine Tiny EN `int8` STT + configurable Android TTS voice/rate/pitch (`JarvisSpeechSpeaker`).
+- **100% Offline Speech-to-Text + Humanoid TTS (English + தமிழ்):**
+  - Dual offline ASR engines: `Sherpa-ONNX` Dolphin Base CTC Multi-Lang `int8` (handles **both Tamil & English** offline) and Moonshine Tiny EN `int8` (fast English-only mode), automatically swapping in RAM cleanly.
+  - Dynamic bilingual TTS automatically switches between Android Tamil (`ta-IN`) and English voices + supports Tamil/Tanglish/English commands & Tamil RSS news.
 - **Voice Biometrics (Multi-User Speaker Verification):** Embedded `WeSpeaker CAM++` speaker verification (`speaker_model.onnx`). Enroll one or multiple authorized people (up to 5 voice samples per speaker) and block unrecognized speakers from executing commands.
 - **RAM-Aware Offline LLM + Free Cloud Hybrid Mode:**
   - Bundles `Qwen2.5-0.5B-Instruct Q4_K_M` (`468.64 MB`) for fast responses on **4 GB+ RAM** phones (auto-tuned `n_ctx: 1024`, 90s idle memory unload).
@@ -55,6 +57,7 @@ npm install
   - `modules/jarvis-core/android/libs/sherpa-onnx-2.0.3.jar` & `jniLibs/arm64-v8a/*.so`
   - `modules/jarvis-core/android/src/main/assets/kws/*.onnx`
   - `modules/jarvis-core/android/src/main/assets/asr/*.onnx`
+  - `modules/jarvis-core/android/src/main/assets/asr_multi/*.onnx`
 - If a download is interrupted, resume/retry anytime with:
   ```bash
   npm run setup-models

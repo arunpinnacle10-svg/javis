@@ -338,15 +338,21 @@ class JarvisForegroundService : Service() {
       return
     }
 
+    val cfg = JarvisPrefs.getConfig(this)
+    val tamilPref = cfg.languageMode == "ta"
     val brainResult: BrainResult = if (pcm.isEmpty()) {
-      BrainResult(null, "I didn't hear anything. Call me anytime if you need me.", emptyList())
+      BrainResult(
+        null,
+        if (tamilPref) "நீங்கள் பேசியது கேட்கவில்லை. எப்போது வேண்டுமானாலும் அழைக்கலாம்." else "I didn't hear anything. Call me anytime if you need me.",
+        emptyList()
+      )
     } else {
       val verification = JarvisVoiceBiometrics.verifySpeaker(this, pcm)
       if (!verification.authorized) {
         overlay?.show("J.A.R.V.I.S // VOICE DENIED", "Unrecognized voice — command blocked", Color.parseColor("#FF5252"))
         BrainResult(
           null,
-          "Access denied. Your voice is not recognized as an authorized user.",
+          if (tamilPref) "அனுமதி மறுக்கப்பட்டது. உங்கள் குரல் அங்கீகரிக்கப்படவில்லை." else "Access denied. Your voice is not recognized as an authorized user.",
           listOf("voice_biometrics:blocked")
         )
       } else {
@@ -361,10 +367,9 @@ class JarvisForegroundService : Service() {
           Color.parseColor("#FFB300")
         )
 
-        val cfg = JarvisPrefs.getConfig(this)
         val wav = JarvisBrain.pcmToWav(pcm, SAMPLE_RATE)
 
-        // Prefer Gemini multimodal WAV when online & configured; otherwise run 100% offline Moonshine STT + Brain
+        // Prefer Gemini multimodal WAV when online & configured; otherwise run 100% offline STT + Brain
         val cloudVoiceResult = if (cfg.aiProvider != "offline") {
           JarvisBrain.processVoiceWav(this, wav)
         } else null
@@ -374,7 +379,11 @@ class JarvisForegroundService : Service() {
         } else {
           val spoken = offlineStt?.transcribePcm(pcm)
           if (spoken.isNullOrBlank()) {
-            BrainResult(null, "Sorry, I couldn't quite make that out. Could you repeat it?", emptyList())
+            BrainResult(
+              null,
+              if (tamilPref) "மன்னிக்கவும், நீங்கள் சொன்னது தெளிவாகப் புரியவில்லை. மீண்டும் சொல்லுங்கள்." else "Sorry, I couldn't quite make that out. Could you repeat it?",
+              emptyList()
+            )
           } else {
             overlay?.show("J.A.R.V.I.S // RUNNING", spoken, Color.parseColor("#FFB300"))
             JarvisBrain.processText(this, spoken, source = "voice")
@@ -401,7 +410,6 @@ class JarvisForegroundService : Service() {
     )
     JarvisEventBus.emitLog(assistantLog)
 
-    val cfg = JarvisPrefs.getConfig(this)
     if (cfg.speakResponses) {
       JarvisEventBus.emitState("speaking", brainResult.reply.take(80))
       updateNotification("Speaking response...")

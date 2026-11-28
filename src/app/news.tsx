@@ -22,11 +22,12 @@ import {
 
 const CATEGORIES: { key: NewsCategory; label: string }[] = [
   { key: 'general', label: 'Top' },
+  { key: 'tamil', label: 'தமிழ்' },
+  { key: 'india', label: 'India' },
   { key: 'tech', label: 'Tech' },
   { key: 'world', label: 'World' },
   { key: 'business', label: 'Business' },
   { key: 'science', label: 'Science' },
-  { key: 'india', label: 'India' },
 ];
 
 export default function NewsBriefingScreen() {
@@ -75,12 +76,21 @@ export default function NewsBriefingScreen() {
     }
     if (articles.length === 0) return;
     setSpeakingAll(true);
+    const intro =
+      category === 'tamil'
+        ? 'இதோ இன்றைய முக்கிய தமிழ் செய்திகள். '
+        : `Here is your ${category} briefing. `;
+    const nextLabel = category === 'tamil' ? ' அடுத்த செய்தி: ' : ' ';
     const script =
-      `Here is your ${category} briefing. ` +
+      intro +
       articles
         .slice(0, 5)
-        .map((a, idx) => `Headline ${idx + 1}: ${a.title}. ${a.summary}`)
-        .join(' ');
+        .map((a, idx) =>
+          category === 'tamil'
+            ? `செய்தி ${idx + 1}: ${a.title}. ${a.summary}`
+            : `Headline ${idx + 1}: ${a.title}. ${a.summary}`
+        )
+        .join(nextLabel);
     await JarvisCore.speakText(script);
   };
 
