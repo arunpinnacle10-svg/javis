@@ -1,25 +1,158 @@
-# J.A.R.V.I.S — Android Always-Awake AI Assistant (Expo / React Native)
+# J.A.R.V.I.S — Always-Awake AI Android Assistant
 
-Personal AI mobile assistant APK built with Expo + Kotlin native Android module (`modules/jarvis-core`):
-- **Always-Awake Offline Wake Word** (`"Hey Jarvis"`, `"Okay Jarvis"`, `"Jarvis"`) via Sherpa-ONNX Zipformer
-- **100% Offline STT + Voice Biometrics** via Moonshine Tiny EN int8 & WeSpeaker CAM++ speaker verification (supports multi-user enrollment)
-- **RAM-Aware Offline LLM + Free Cloud Fallback** via bundled `Qwen2.5-0.5B` (4 GB RAM safe) + optional `Qwen2.5-1.5B` in-app download + Google Gemini / Groq Free keys
-- **A-to-Z Phone Control, Diagnostics & Live News** (flashlight, Accessibility automation, notifications read/reply, speed test, Auto-Fix, RSS + TTS)
+An Iron Man J.A.R.V.I.S.-inspired personal AI assistant for Android (`com.jarvis.mobileassistant`) built with **Expo (React Native)** and a custom Kotlin native module (`modules/jarvis-core`). Works **100% offline** with bundled neural models or **Hybrid** with free **Google Gemini** / **Groq** API keys.
 
-## Clone & Build on Any Machine
+---
 
-1. **Install dependencies & automatically download offline models**
-   ```bash
-   git clone https://github.com/arunpinnacle10-svg/javis.git
-   cd javis
-   npm install
-   ```
-   `npm install` runs `postinstall` (`npm run setup-models` / [setup-jarvis-assets.mjs](scripts/setup-jarvis-assets.mjs)), which automatically downloads and configures all `.gguf`, `.onnx`, `.jar`, and `arm64-v8a` `.so` assets omitted from Git (~650 MB total).
+## Key Capabilities
 
-2. **Generate native Android project & build APK**
-   ```bash
-   npx expo prebuild --platform android --no-install
-   cd android
-   ./gradlew assembleRelease
-   ```
-   Output APK: `android/app/build/outputs/apk/release/app-release.apk`
+- **Always-Awake Offline Wake Word:** Continuously listens for `"Hey Jarvis"`, `"Okay Jarvis"`, and `"Jarvis"` via a Foreground Microphone Service (`Sherpa-ONNX` Zipformer KWS), including boot auto-start (`JarvisBootReceiver`) and Digital Assistant role support (`JarvisAssistActivity`).
+- **100% Offline Speech-to-Text + Humanoid TTS:** On-device `Sherpa-ONNX` Moonshine Tiny EN `int8` STT + configurable Android TTS voice/rate/pitch (`JarvisSpeechSpeaker`).
+- **Voice Biometrics (Multi-User Speaker Verification):** Embedded `WeSpeaker CAM++` speaker verification (`speaker_model.onnx`). Enroll one or multiple authorized people (up to 5 voice samples per speaker) and block unrecognized speakers from executing commands.
+- **RAM-Aware Offline LLM + Free Cloud Hybrid Mode:**
+  - Bundles `Qwen2.5-0.5B-Instruct Q4_K_M` (`468.64 MB`) for fast responses on **4 GB+ RAM** phones (auto-tuned `n_ctx: 1024`, 90s idle memory unload).
+  - Supports in-app download of `Qwen2.5-1.5B-Instruct Q4_K_M` (`~1.07 GB`) in **Settings** and automatically selects `0.5B` vs `1.5B` based on phone RAM (`ActivityManager.MemoryInfo`).
+  - Optional in-app configuration for free **Google Gemini** (`gemini-2.5-flash`) or **Groq** (`llama-3.3-70b-versatile`) API keys.
+- **A-to-Z Mobile Control, Diagnostics & Live News:**
+  - Flashlight (`on`, `off`, `toggle`, `SOS`, `blink`), volume, alarms/timers, calls/SMS shortcuts, app launcher, and Android settings panels.
+  - Screen reading, tap/type/scroll, Back/Home/Recents, and screenshots via `AccessibilityService`.
+  - Incoming notification reading + direct replies via `NotificationListenerService`.
+  - **System Doctor & Network Speed Test:** Diagnostics score, Wi-Fi/DNS/download Mbps test, and one-tap **Auto-Fix** (`autoResolveIssues`).
+  - **Live News Reader:** Fetches free RSS news + DuckDuckGo/Wikipedia summaries and reads them aloud conversationally.
+
+---
+
+## Developer Prerequisites
+
+Because this app uses custom Kotlin native services, Sherpa-ONNX `.so` binaries, and `llama.rn` C++ compilation, **Expo Go is not supported** — you need a native Android build:
+
+- **Node.js** `20+` or `22 LTS` & `npm`
+- **System `tar`** with bzip2 support (pre-installed on Windows 10/11, macOS, and Linux)
+- **Java JDK 17** (`JAVA_HOME` configured)
+- **Android SDK, NDK, and CMake** (`ANDROID_HOME` configured):
+  - `minSdkVersion`: `26` (Android 8.0+)
+  - `compileSdkVersion`: `37`
+  - `targetSdkVersion`: `36`
+  - `buildToolsVersion`: `"37.0.0"`
+  - Target ABI: `arm64-v8a` (configured in `app.json`)
+- **Physical `arm64-v8a` Android phone** with USB Debugging enabled (recommended; `x86_64` emulators are excluded by `buildArchs: ["arm64-v8a"]`).
+
+---
+
+## Step-by-Step Setup for New Developers
+
+### 1. Clone & Install Dependencies (Auto-Downloads Offline AI Models)
+
+```bash
+git clone https://github.com/arunpinnacle10-svg/javis.git
+cd javis
+npm install
+```
+
+- `npm install` runs `"postinstall": "node ./scripts/setup-jarvis-assets.mjs"` automatically, downloading and verifying the large model/native binaries excluded from Git (~650 MB total):
+  - `assets/models/qwen2.5-0.5b-instruct-q4_k_m.gguf`
+  - `modules/jarvis-core/android/src/main/assets/speaker/speaker_model.onnx`
+  - `modules/jarvis-core/android/libs/sherpa-onnx-2.0.3.jar` & `jniLibs/arm64-v8a/*.so`
+  - `modules/jarvis-core/android/src/main/assets/kws/*.onnx`
+  - `modules/jarvis-core/android/src/main/assets/asr/*.onnx`
+- If a download is interrupted, resume/retry anytime with:
+  ```bash
+  npm run setup-models
+  ```
+- To skip downloading during CI lint/typecheck installs:
+  ```bash
+  JARVIS_SKIP_ASSETS=1 npm install
+  ```
+
+### 2. Generate the Native Android Project
+
+```bash
+npx expo prebuild --platform android --no-install
+```
+
+*(Uses Continuous Native Generation from `app.json`, `plugins/withJarvisAndroid.js`, and `modules/jarvis-core/`. Never edit `android/` directly for permanent changes — modify `app.json` or `plugins/withJarvisAndroid.js` instead.)*
+
+### 3. Run or Build the Android App
+
+- **Option A — Run Directly on a USB-Connected Phone (Development):**
+  ```bash
+  npx expo run:android
+  ```
+
+- **Option B — Build Standalone Sideloadable Release APK:**
+  - **Windows PowerShell:**
+    ```powershell
+    cd android
+    .\gradlew.bat assembleRelease
+    ```
+  - **macOS / Linux:**
+    ```bash
+    cd android
+    ./gradlew assembleRelease
+    ```
+  - **Output APK:** `android/app/build/outputs/apk/release/app-release.apk`
+  - Install via ADB:
+    ```bash
+    adb install android/app/build/outputs/apk/release/app-release.apk
+    ```
+
+- **Option C — Cloud Build with EAS (No Local Android SDK/NDK Needed):**
+  ```bash
+  npx eas-cli@latest build --platform android
+  ```
+
+### 4. Code Quality Checks
+
+Run TypeScript typechecking and ESLint before committing changes:
+
+```bash
+npx tsc --noEmit
+npx expo lint
+```
+
+---
+
+## On-Device Setup After Installing the APK
+
+1. **Permissions & Background Survival (`Control` Tab):**
+   - Grant **Microphone** & **Notifications**.
+   - Set **Battery Optimization** to **Unrestricted** so Android keeps `"Hey Jarvis"` running in the background.
+   - Optionally enable **Display over other apps** (floating HUD banner), **Accessibility Service** (screen reading & touch/scroll automation), **Notification Access** (read & reply to messages), and **Default Digital Assistant**.
+2. **AI Models & Free Cloud Keys (`Settings` Tab):**
+   - Offline **`Qwen2.5-0.5B`** extracts automatically inside app storage on first run.
+   - On **8 GB+ RAM** phones, optionally tap **Download Qwen2.5-1.5B (~1.07 GB)**; **`Auto (By RAM)`** picks `0.5B` or `1.5B` automatically.
+   - Optionally paste a free **Google Gemini** (`https://aistudio.google.com/apikey`) or **Groq** (`https://console.groq.com/keys`) key and tap **Save** to enable **Hybrid** mode.
+3. **Voice Biometrics (`Settings` Tab):**
+   - Enter speaker names (e.g., `Owner`, `Family`), tap **Record**, and speak 2–3 samples per person.
+   - Toggle ON **Only Authorized Voices Can Command** and choose **`Balanced (0.52)`** or **`Strict (0.64)`**.
+
+---
+
+## Project Structure
+
+```text
+├── app.json                         # Expo app config, Android SDK & ABI settings
+├── plugins/withJarvisAndroid.js     # Gradle, asset noCompress, ProGuard & CMake fixes
+├── scripts/setup-jarvis-assets.mjs  # Postinstall script to fetch offline models & AARs
+├── assets/models/                   # Bundled offline GGUF LLM models (.gitignore'd binaries)
+├── modules/jarvis-core/             # Custom Expo Kotlin Android module & TS bridge
+│   ├── index.ts                     # TypeScript native bindings & types
+│   └── android/src/main/
+│       ├── assets/{asr,kws,speaker}/# Voice models & Wake-word keyword tokens
+│       └── java/expo/modules/jarviscore/
+│           ├── JarvisForegroundService.kt  # Always-awake mic loop & wake session
+│           ├── JarvisWakeWordEngine.kt     # Sherpa-ONNX Zipformer wake-word detector
+│           ├── JarvisOfflineStt.kt         # Moonshine Tiny EN int8 offline STT
+│           ├── JarvisVoiceBiometrics.kt    # WeSpeaker CAM++ multi-user verification
+│           ├── JarvisOfflineLlmBridge.kt   # RAM-aware 0.5B/1.5B GGUF coordinator
+│           ├── JarvisBrain.kt              # Hybrid cloud + offline router
+│           ├── JarvisDiagnostics.kt        # System Doctor, Speed Test & Auto-Fix
+│           ├── JarvisDeviceActions.kt      # Hardware, apps, calls, RSS news & web tools
+│           ├── JarvisAccessibilityService.kt
+│           └── JarvisNotificationService.kt
+└── src/
+    ├── app/                         # Expo Router screens (HUD, News, Control, Settings)
+    ├── components/                  # ArcReactorOrb & tab navigation
+    ├── hooks/use-jarvis.ts          # React state + native event bridge
+    └── services/offline-llm.ts      # llama.rn context & HeadlessJS task runner
+```
