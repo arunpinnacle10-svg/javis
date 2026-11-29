@@ -2,10 +2,10 @@ package expo.modules.jarviscore
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.KeyguardManager
 import android.app.NotificationManager
 import android.app.SearchManager
 import android.content.ComponentName
-import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -101,7 +101,7 @@ object JarvisDeviceActions {
       if (launch != null) {
         context.startActivity(launch)
         val label = chosen.loadLabel(pm).toString()
-        return true to "Opening $label for you."
+        return true to "On it — opening $label."
       }
     }
     return false to "I could not find an installed app matching \"$query\"."
@@ -125,7 +125,7 @@ object JarvisDeviceActions {
       val target = enable ?: !torchOn
       cm.setTorchMode(camId, target)
       torchOn = target
-      true to if (target) "Flashlight is now on." else "Flashlight is now off."
+      true to if (target) "Got it — flashlight's on." else "Flashlight's back off."
     } catch (e: Throwable) {
       false to "Unable to control flashlight: ${e.message}"
     }
@@ -407,21 +407,83 @@ object JarvisDeviceActions {
     return openUrl(context, "https://www.google.com/search?q=$encoded")
   }
 
+  fun isDeviceLocked(context: Context): Boolean {
+    return try {
+      val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager ?: return false
+      km.isKeyguardLocked
+    } catch (_: Throwable) {
+      false
+    }
+  }
+
+  private fun hasInternetConnection(context: Context): Boolean {
+    return try {
+      val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+      val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+      caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    } catch (_: Throwable) {
+      false
+    }
+  }
+
+  private fun isPackageInstalled(context: Context, packageName: String): Boolean {
+    return try {
+      context.packageManager.getPackageInfo(packageName, 0)
+      true
+    } catch (_: Throwable) {
+      false
+    }
+  }
+
   fun playYouTube(context: Context, query: String): Pair<Boolean, String> {
-    val encoded = URLEncoder.encode(query, "UTF-8")
+    val clean = query.trim()
+    if (isDeviceLocked(context)) {
+      return false to "Please unlock your phone first to open YouTube${if (clean.isNotEmpty()) " for \"$clean\"" else ""}, or say \"play online radio\" to listen hands-free while locked."
+    }
+    if (clean.isNotEmpty() && isPackageInstalled(context, "com.google.android.youtube")) {
+      try {
+        val intent = Intent(Intent.ACTION_SEARCH).apply {
+          setPackage("com.google.android.youtube")
+          putExtra("query", clean)
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (intent.resolveActivity(context.packageManager) != null) {
+          context.startActivity(intent)
+          return true to "Opening YouTube for \"$clean\"."
+        }
+      } catch (_: Throwable) {
+      }
+    }
+    val encoded = URLEncoder.encode(clean, "UTF-8")
     return openUrl(context, "https://www.youtube.com/results?search_query=$encoded")
   }
 
-  fun controlMedia(context: Context, action: String, query: String = ""): Pair<Boolean, String> {
+  fun controlMedia(
+    context: Context,
+    action: String,
+    query: String = "",
+    platform: String = ""
+  ): Pair<Boolean, String> {
     val op = action.trim().lowercase()
-    val songQuery = query.trim()
+    val rawSongQuery = query.trim()
+    val (resolvedPlatform, cleanSong) = extractPlatformAndQuery(rawSongQuery, platform)
 
-    if ((op == "play_song" || op == "search_play") && songQuery.isNotEmpty()) {
-      return playSongByName(context, songQuery)
+    if (op == "play_song" || op == "search_play" || (op == "play" && cleanSong.isNotEmpty())) {
+      return playSongOrStream(context, cleanSong, rawSongQuery, resolvedPlatform)
     }
 
-    // 1. Prefer direct MediaController transport controls when Notification Listener is active
-    var usedSession = false
+    // 1. Control JARVIS's own background/offline/radio player when active (works even when locked)
+    if (JarvisMusicPlayer.hasActiveMedia()) {
+      return when (op) {
+        "next", "change", "skip" -> JarvisMusicPlayer.next(context)
+        "previous", "prev", "back" -> JarvisMusicPlayer.previous(context)
+        "pause" -> JarvisMusicPlayer.pause()
+        "stop" -> JarvisMusicPlayer.stop()
+        else -> JarvisMusicPlayer.resume(context)
+      }
+    }
+
+    // 2. Direct MediaController transport controls for Spotify/YT Music when Notification Listener is active (works locked)
     if (JarvisNotificationService.isEnabled()) {
       try {
         val msm = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
@@ -430,6 +492,7 @@ object JarvisDeviceActions {
         val active = controllers.firstOrNull()
         if (active != null) {
           val tc = active.transportControls
+          var usedSession = false
           when (op) {
             "next", "change", "skip" -> {
               tc.skipToNext()
@@ -466,20 +529,25 @@ object JarvisDeviceActions {
       }
     }
 
-    // 2. Fallback to Android hardware media key dispatch (works across local players/Spotify/YT Music)
+    // 3. When idle and user says "play music" / "resume", start in-service offline tracks or live online radio (works locked)
     val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    if ((op == "play" || op == "resume") && !am.isMusicActive) {
+      val localStarted = JarvisMusicPlayer.playLocal(context, "")
+      if (localStarted != null) return localStarted
+
+      if (hasInternetConnection(context)) {
+        val radioStarted = JarvisMusicPlayer.playOnlineRadio(context, "top hits")
+        if (radioStarted.first) return radioStarted
+      }
+    }
+
+    // 4. Fallback to Android hardware media key dispatch
     val keyCode = when (op) {
       "next", "change", "skip" -> KeyEvent.KEYCODE_MEDIA_NEXT
       "previous", "prev", "back" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
       "pause" -> KeyEvent.KEYCODE_MEDIA_PAUSE
       "stop" -> KeyEvent.KEYCODE_MEDIA_STOP
       else -> KeyEvent.KEYCODE_MEDIA_PLAY
-    }
-
-    if ((op == "play" || op == "resume") && !am.isMusicActive) {
-      // Nothing currently playing: try launching local audio or default music player
-      val localPlayed = playLocalAudioMatch(context, "")
-      if (localPlayed != null) return localPlayed
     }
 
     return try {
@@ -491,19 +559,138 @@ object JarvisDeviceActions {
         "previous", "prev", "back" -> "Switched to the previous song."
         "pause" -> "Music paused."
         "stop" -> "Music stopped."
-        else -> "Playing music now."
+        else -> "Sent play signal to your music player."
       }
     } catch (e: Throwable) {
       false to "Could not control media playback: ${e.message}"
     }
   }
 
-  private fun playSongByName(context: Context, songQuery: String): Pair<Boolean, String> {
-    // 1. Check offline on-device music library first (plays MP3/audio completely offline)
-    val localMatch = playLocalAudioMatch(context, songQuery)
-    if (localMatch != null) return localMatch
+  private fun extractPlatformAndQuery(rawQuery: String, explicitPlatform: String): Pair<String, String> {
+    var platform = explicitPlatform.trim().lowercase()
+    var song = rawQuery.trim()
+    val lower = song.lowercase()
 
-    // 2. Try installed music apps via MEDIA_PLAY_FROM_SEARCH (Spotify / YouTube Music / Samsung Music)
+    if (platform.isBlank()) {
+      platform = when {
+        Regex("\\bspotify\\b").containsMatchIn(lower) -> "spotify"
+        Regex("\\b(youtube music|yt music)\\b").containsMatchIn(lower) -> "youtube_music"
+        Regex("\\byoutube\\b").containsMatchIn(lower) -> "youtube"
+        Regex("\\b(radio|fm|station|lofi|stream|streaming)\\b").containsMatchIn(lower) -> "radio"
+        else -> ""
+      }
+    }
+
+    song = song
+      .replace(Regex("(?i)\\b(on|in|from|via)\\s+(spotify|youtube music|yt music|youtube)\\b"), " ")
+      .replace(Regex("(?i)\\b(spotify|youtube music|yt music|youtube)\\b"), " ")
+      .replace(Regex("\\s+"), " ")
+      .trim()
+
+    return platform to song
+  }
+
+  private fun playSongOrStream(
+    context: Context,
+    songQuery: String,
+    rawQuery: String,
+    platform: String
+  ): Pair<Boolean, String> {
+    val clean = songQuery.trim()
+    return when (platform) {
+      "radio" -> JarvisMusicPlayer.playOnlineRadio(context, clean.ifBlank { "top hits" })
+      "youtube" -> playYouTube(context, clean)
+      "spotify" -> launchExternalMusicApp(context, clean, "com.spotify.music", "Spotify")
+      "youtube_music" -> launchExternalMusicApp(
+        context,
+        clean,
+        "com.google.android.apps.youtube.music",
+        "YouTube Music"
+      )
+      else -> {
+        // 1. Prefer offline local tracks inside JARVIS background MediaPlayer (works locked)
+        val localMatch = JarvisMusicPlayer.playLocal(context, clean)
+        if (localMatch != null) return localMatch
+
+        // 2. If user asked for online playback without naming Spotify/YouTube, stream open HTTPS radio (works locked)
+        if (rawQuery.contains("online", ignoreCase = true) || clean.isBlank()) {
+          return JarvisMusicPlayer.playOnlineRadio(context, clean.ifBlank { "top hits" })
+        }
+
+        // 3. Otherwise play via installed music apps (requires screen unlocked)
+        if (isDeviceLocked(context)) {
+          return false to "I couldn't find \"$clean\" in your phone's local music. Say \"play radio <genre>\" for online music while locked, or unlock your phone to open it on Spotify or YouTube."
+        }
+        tryExternalPlayers(context, clean)
+      }
+    }
+  }
+
+  private fun launchExternalMusicApp(
+    context: Context,
+    query: String,
+    packageName: String,
+    appLabel: String
+  ): Pair<Boolean, String> {
+    if (isDeviceLocked(context)) {
+      return false to "Unlock your phone first to play \"$query\" on $appLabel, or say \"play online radio\" to stream hands-free while locked."
+    }
+    if (!isPackageInstalled(context, packageName)) {
+      return if (packageName == "com.google.android.apps.youtube.music") {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        openUrl(context, "https://music.youtube.com/search?q=$encoded")
+        true to "Opening \"$query\" on YouTube Music web."
+      } else {
+        false to "$appLabel isn't installed on this phone."
+      }
+    }
+
+    try {
+      val searchIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+        setPackage(packageName)
+        putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/audio")
+        putExtra(SearchManager.QUERY, query)
+        putExtra(MediaStore.EXTRA_MEDIA_TITLE, query)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+      if (searchIntent.resolveActivity(context.packageManager) != null) {
+        context.startActivity(searchIntent)
+        return true to "Opening \"$query\" in $appLabel."
+      }
+    } catch (_: Throwable) {
+    }
+
+    if (packageName == "com.spotify.music") {
+      try {
+        val deepLink = Intent(
+          Intent.ACTION_VIEW,
+          Uri.parse("spotify:search:${Uri.encode(query)}")
+        ).apply {
+          setPackage(packageName)
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (deepLink.resolveActivity(context.packageManager) != null) {
+          context.startActivity(deepLink)
+          return true to "Searching \"$query\" in Spotify."
+        }
+      } catch (_: Throwable) {
+      }
+    }
+
+    return openApp(context, appLabel)
+  }
+
+  private fun tryExternalPlayers(context: Context, songQuery: String): Pair<Boolean, String> {
+    for ((pkg, label) in listOf(
+      "com.spotify.music" to "Spotify",
+      "com.google.android.apps.youtube.music" to "YouTube Music"
+    )) {
+      if (isPackageInstalled(context, pkg)) {
+        val res = launchExternalMusicApp(context, songQuery, pkg, label)
+        if (res.first) return res
+      }
+    }
+
     try {
       val searchIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
         putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/audio")
@@ -518,55 +705,9 @@ object JarvisDeviceActions {
     } catch (_: Throwable) {
     }
 
-    // 3. Final fallback: open YouTube Music / YouTube search for the requested track
     val encoded = URLEncoder.encode(songQuery, "UTF-8")
     openUrl(context, "https://music.youtube.com/search?q=$encoded")
-    return true to "Searching and opening \"$songQuery\" on YouTube Music."
-  }
-
-  private fun playLocalAudioMatch(context: Context, songQuery: String): Pair<Boolean, String>? {
-    val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      Manifest.permission.READ_MEDIA_AUDIO
-    } else {
-      Manifest.permission.READ_EXTERNAL_STORAGE
-    }
-    if (ContextCompat.checkSelfPermission(context, perm) != PackageManager.PERMISSION_GRANTED) {
-      return null
-    }
-    return try {
-      val clean = songQuery.trim()
-      val sel = if (clean.isNotEmpty()) {
-        "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND (${MediaStore.Audio.Media.TITLE} LIKE ? OR ${MediaStore.Audio.Media.ARTIST} LIKE ?)"
-      } else {
-        "${MediaStore.Audio.Media.IS_MUSIC} != 0"
-      }
-      val args = if (clean.isNotEmpty()) arrayOf("%$clean%", "%$clean%") else null
-      val cursor = context.contentResolver.query(
-        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-        arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE),
-        sel,
-        args,
-        "${MediaStore.Audio.Media.DATE_ADDED} DESC"
-      )
-      cursor?.use {
-        if (it.moveToFirst()) {
-          val id = it.getLong(0)
-          val title = it.getString(1) ?: clean.ifBlank { "your music" }
-          val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
-          val playIntent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "audio/*")
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-          }
-          if (playIntent.resolveActivity(context.packageManager) != null) {
-            context.startActivity(playIntent)
-            return true to "Playing offline track \"$title\"."
-          }
-        }
-      }
-      null
-    } catch (_: Throwable) {
-      null
-    }
+    return true to "Searching \"$songQuery\" on YouTube Music."
   }
 
   fun controlBrightness(context: Context, action: String, percent: Int? = null): Pair<Boolean, String> {

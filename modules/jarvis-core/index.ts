@@ -4,6 +4,7 @@ import { Platform } from 'react-native';
 export type JarvisState =
   | 'off'
   | 'listening_wake'
+  | 'listening_awake'
   | 'listening_command'
   | 'thinking'
   | 'speaking'
@@ -13,6 +14,7 @@ export type AiProvider = 'hybrid' | 'gemini' | 'groq' | 'offline';
 export type NewsCategory = 'general' | 'tech' | 'world' | 'business' | 'science' | 'india' | 'tamil';
 export type OfflineModelTier = 'auto' | '0.5b' | '1.5b';
 export type JarvisLanguageMode = 'auto' | 'en' | 'ta';
+export type MicSourceMode = 'auto' | 'voice_recognition' | 'mic' | 'voice_communication' | 'unprocessed';
 
 export interface JarvisConfig {
   alwaysAwake: boolean;
@@ -34,6 +36,9 @@ export interface JarvisConfig {
   voiceBiometricsEnabled: boolean;
   voiceMatchThreshold: number;
   languageMode: JarvisLanguageMode;
+  farFieldCapture: boolean;
+  micSourceMode: MicSourceMode;
+  bluetoothMicEnabled: boolean;
 }
 
 export interface JarvisPermissionsStatus {
@@ -49,6 +54,7 @@ export interface JarvisPermissionsStatus {
   mediaAudio: boolean;
   writeSettings: boolean;
   dndPolicy: boolean;
+  bluetoothConnect: boolean;
 }
 
 export interface JarvisDeviceStatus {
@@ -60,6 +66,8 @@ export interface JarvisDeviceStatus {
   accessibilityConnected: boolean;
   notificationsConnected: boolean;
   hasTamilTts?: boolean;
+  activeMicLabel?: string;
+  neuralEnhanceReady?: boolean;
 }
 
 export interface JarvisStatus {
@@ -67,6 +75,7 @@ export interface JarvisStatus {
   state: JarvisState;
   statusText: string;
   error: string | null;
+  stayAwakeUntilMs: number;
   device: JarvisDeviceStatus;
   permissions: JarvisPermissionsStatus;
 }
@@ -186,6 +195,7 @@ type JarvisEvents = {
     statusText: string;
     error: string | null;
     serviceRunning: boolean;
+    stayAwakeUntilMs?: number;
   }) => void;
   onWakeWord: (payload: { keyword: string; timestamp: number }) => void;
   onAudioLevel: (payload: { level: number }) => void;
@@ -223,6 +233,8 @@ interface NativeJarvisModule {
   stopAlwaysAwake(): Promise<{ stopped: boolean }>;
   triggerListenNow(): Promise<{ ok: boolean; reason?: string }>;
   cancelActive(): Promise<boolean>;
+  extendListening(): Promise<{ ok: boolean }>;
+  sleepAwake(): Promise<{ ok: boolean }>;
   getConfig(): Promise<JarvisConfig>;
   updateConfig(patch: Partial<JarvisConfig>): Promise<JarvisConfig>;
   sendCommand(text: string, speakReply: boolean): Promise<{ reply: string; actions: string[] }>;
@@ -274,7 +286,7 @@ const FALLBACK_CONFIG: JarvisConfig = {
   aiProvider: 'hybrid',
   geminiApiKey: '',
   groqApiKey: '',
-  geminiModel: 'gemini-2.5-flash',
+  geminiModel: 'gemini-3.8-flash',
   groqModel: 'llama-3.3-70b-versatile',
   wakeSensitivity: 0.25,
   speakResponses: true,
@@ -288,6 +300,9 @@ const FALLBACK_CONFIG: JarvisConfig = {
   voiceBiometricsEnabled: false,
   voiceMatchThreshold: 0.52,
   languageMode: 'auto',
+  farFieldCapture: true,
+  micSourceMode: 'auto',
+  bluetoothMicEnabled: false,
 };
 
 const FALLBACK_STATUS: JarvisStatus = {
@@ -295,6 +310,7 @@ const FALLBACK_STATUS: JarvisStatus = {
   state: 'off',
   statusText: Platform.OS === 'android' ? 'Requires Android APK' : 'Android only',
   error: null,
+  stayAwakeUntilMs: 0,
   device: {
     batteryPercent: -1,
     isCharging: false,
@@ -317,6 +333,7 @@ const FALLBACK_STATUS: JarvisStatus = {
     mediaAudio: false,
     writeSettings: false,
     dndPolicy: false,
+    bluetoothConnect: false,
   },
 };
 
@@ -344,6 +361,14 @@ export const JarvisCore = {
   async cancelActive() {
     if (!native) return false;
     return native.cancelActive();
+  },
+  async extendListening() {
+    if (!native) return { ok: false };
+    return native.extendListening();
+  },
+  async sleepAwake() {
+    if (!native) return { ok: false };
+    return native.sleepAwake();
   },
   async getConfig(): Promise<JarvisConfig> {
     if (!native) return FALLBACK_CONFIG;

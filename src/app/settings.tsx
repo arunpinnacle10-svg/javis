@@ -21,6 +21,7 @@ import {
   JarvisConfig,
   JarvisCore,
   JarvisLanguageMode,
+  MicSourceMode,
   OfflineModelTier,
 } from '../../modules/jarvis-core';
 
@@ -34,6 +35,14 @@ const MODEL_TIERS: { key: OfflineModelTier; label: string }[] = [
   { key: 'auto', label: 'Auto (By RAM)' },
   { key: '0.5b', label: '0.5B Fast' },
   { key: '1.5b', label: '1.5B Smart' },
+];
+
+const MIC_SOURCE_MODES: { key: MicSourceMode; label: string }[] = [
+  { key: 'auto', label: 'Auto' },
+  { key: 'voice_recognition', label: 'Voice Recog.' },
+  { key: 'mic', label: 'Raw Mic' },
+  { key: 'voice_communication', label: 'VoIP' },
+  { key: 'unprocessed', label: 'Unprocessed' },
 ];
 
 const PROVIDERS: { key: AiProvider; label: string; sub: string }[] = [
@@ -90,7 +99,7 @@ export default function AiSettingsScreen() {
       aiProvider: form.aiProvider,
       geminiApiKey: form.geminiApiKey.trim(),
       groqApiKey: form.groqApiKey.trim(),
-      geminiModel: form.geminiModel.trim() || 'gemini-2.5-flash',
+      geminiModel: form.geminiModel.trim() || 'gemini-3.8-flash',
       groqModel: form.groqModel.trim() || 'llama-3.3-70b-versatile',
       wakeSensitivity: form.wakeSensitivity,
       speakResponses: form.speakResponses,
@@ -104,6 +113,9 @@ export default function AiSettingsScreen() {
       voiceBiometricsEnabled: form.voiceBiometricsEnabled,
       voiceMatchThreshold: form.voiceMatchThreshold,
       languageMode: form.languageMode,
+      farFieldCapture: form.farFieldCapture,
+      micSourceMode: form.micSourceMode,
+      bluetoothMicEnabled: form.bluetoothMicEnabled,
     });
     setDraft({});
     Alert.alert('Saved', 'Jarvis AI, language, voice biometrics, and speech settings updated.');
@@ -360,7 +372,7 @@ export default function AiSettingsScreen() {
           <TextInput
             value={form.geminiModel}
             onChangeText={(v) => patchField('geminiModel', v)}
-            placeholder="gemini-2.5-flash"
+            placeholder="gemini-3.8-flash"
             placeholderTextColor={JarvisTheme.textMuted}
             autoCapitalize="none"
             style={styles.input}
@@ -392,9 +404,9 @@ export default function AiSettingsScreen() {
           <Text style={styles.fieldLabel}>
             Active Mode:{' '}
             {form.languageMode === 'auto'
-              ? 'Both Tamil & English (Dolphin Offline + Bilingual Gemini/Groq)'
+              ? 'Both Tamil & English (Moonshine Offline + Bilingual Gemini/Groq)'
               : form.languageMode === 'ta'
-                ? 'Tamil Priority (தமிழ்)'
+                ? 'Tamil Priority (Dolphin Offline தமிழ் + Bilingual Cloud)'
                 : 'English Only (Moonshine Offline)'}
           </Text>
           <View style={styles.sensBtns}>
@@ -605,6 +617,67 @@ export default function AiSettingsScreen() {
                 </View>
               ))}
             </View>
+          )}
+        </View>
+
+        <Text style={styles.sectionLabel}>MICROPHONE &amp; FAR-FIELD CAPTURE</Text>
+        <View style={styles.card}>
+          <SettingToggle
+            label="Far-Field Capture Mode"
+            desc="Boosts voices from 2–5 m away using multi-stage DSP + neural enhancement"
+            value={form.farFieldCapture}
+            onChange={(v) => {
+              patchField('farFieldCapture', v);
+              void updateSettings({ farFieldCapture: v });
+            }}
+          />
+          <SettingToggle
+            label="Use Bluetooth Microphone"
+            desc="Routes to BT headset when available (requires Bluetooth Connect permission)"
+            value={form.bluetoothMicEnabled}
+            onChange={(v) => {
+              patchField('bluetoothMicEnabled', v);
+              void updateSettings({ bluetoothMicEnabled: v });
+            }}
+          />
+          <Text style={styles.fieldLabel}>Mic Audio Source</Text>
+          <View style={styles.sensBtns}>
+            {MIC_SOURCE_MODES.map((m) => {
+              const active = form.micSourceMode === m.key;
+              return (
+                <Pressable
+                  key={m.key}
+                  onPress={() => {
+                    patchField('micSourceMode', m.key);
+                    void updateSettings({ micSourceMode: m.key });
+                  }}
+                  style={[styles.sensChip, active && styles.sensChipActive]}>
+                  <Text style={[styles.sensChipText, active && { color: JarvisTheme.cyan }]}>
+                    {m.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+          {status.device.activeMicLabel ? (
+            <Text style={[styles.fieldLabel, { color: JarvisTheme.cyan, marginTop: 6 }]}>
+              🎙 Active mic: {status.device.activeMicLabel}
+            </Text>
+          ) : null}
+          {status.device.neuralEnhanceReady !== undefined && (
+            <Text style={[styles.fieldLabel, { marginTop: 2 }]}>
+              🧠 Neural enhancer:{' '}
+              <Text style={{ color: status.device.neuralEnhanceReady ? JarvisTheme.cyan : JarvisTheme.textMuted }}>
+                {status.device.neuralEnhanceReady ? 'Ready' : 'Model not downloaded'}
+              </Text>
+            </Text>
+          )}
+          {status.permissions.bluetoothConnect === false && form.bluetoothMicEnabled && (
+            <Pressable
+              onPress={() => void JarvisCore.openPermissionScreen('bluetooth_connect')}
+              style={[styles.linkBtn, { marginTop: 8 }]}>
+              <Text style={styles.linkBtnText}>Grant Bluetooth Connect Permission</Text>
+            </Pressable>
           )}
         </View>
 

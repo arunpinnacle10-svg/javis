@@ -12,7 +12,6 @@ import com.k2fsa.sherpa.onnx.SpeakerEmbeddingManager
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
 import kotlin.math.abs
 
 /**
@@ -56,21 +55,13 @@ object JarvisVoiceBiometrics {
 
   @Synchronized
   private fun ensureModelFile(context: Context): File {
-    val dest = File(baseDir(context), MODEL_FILE_NAME)
-    if (!dest.exists() || dest.length() < 1_000_000L) {
-      context.assets.open(MODEL_ASSET_REL).use { input ->
-        FileOutputStream(dest).use { output ->
-          val buf = ByteArray(65536)
-          while (true) {
-            val n = input.read(buf)
-            if (n <= 0) break
-            output.write(buf, 0, n)
-          }
-          output.flush()
-        }
-      }
-    }
-    return dest
+    val dir = JarvisAssetUtils.ensureAssetGroup(
+      context,
+      assetFolder = "speaker",
+      destFolder = "speaker_v1",
+      files = listOf(MODEL_FILE_NAME)
+    )
+    return File(dir, MODEL_FILE_NAME)
   }
 
   @Synchronized
@@ -161,7 +152,15 @@ object JarvisVoiceBiometrics {
   fun extractEmbedding(context: Context, pcm: ShortArray): FloatArray? {
     if (pcm.size < SAMPLE_RATE / 2) return null // Need at least 0.5s audio
     val ext = ensureExtractor(context) ?: return null
-    val floats = FloatArray(pcm.size) { idx -> pcm[idx] / 32768.0f }
+    val cfg = JarvisPrefs.getConfig(context)
+    val conditioned = JarvisAudioDsp.preparePcmForStt(
+      pcm,
+      leadSilenceMs = 0,
+      trailSilenceMs = 0,
+      farFieldMode = cfg.farFieldCapture,
+      neuralDenoiser = { samples -> JarvisNeuralAudio.denoiseUtterance(context, samples) }
+    )
+    val floats = FloatArray(conditioned.size) { idx -> conditioned[idx] / 32768.0f }
     val stream = ext.createStream()
     return try {
       stream.acceptWaveform(floats, SAMPLE_RATE)
@@ -262,10 +261,10 @@ object JarvisVoiceBiometrics {
     val startMs = System.currentTimeMillis()
     var speechStarted = false
     var lastVoiceMs = startMs
-    val speechThreshold = 420.0
-    val maxWaitMs = 5500L
+    val speechThreshold = 135.0
+    val maxWaitMs = 6000L
     val minCaptureAfterSpeechMs = 1800L
-    val silenceStopMs = 950L
+    val silenceStopMs = 1350L
 
     var speechStartTime = 0L
     while (true) {

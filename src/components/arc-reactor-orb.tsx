@@ -30,6 +30,11 @@ const STATE_META: Record<JarvisState, { color: string; label: string; hint: stri
     label: 'ALWAYS AWAKE',
     hint: 'Say "Hey Jarvis" anytime — or tap orb',
   },
+  listening_awake: {
+    color: JarvisTheme.green,
+    label: 'STAY AWAKE',
+    hint: 'Listening freely — speak your command',
+  },
   listening_command: {
     color: '#38F9D7',
     label: 'LISTENING',

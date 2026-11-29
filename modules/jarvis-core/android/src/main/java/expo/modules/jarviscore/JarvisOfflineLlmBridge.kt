@@ -29,7 +29,7 @@ object JarvisOfflineLlmBridge {
     "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf"
   private const val BUNDLED_EST_BYTES = 491_400_032L
   private const val SMART_EST_BYTES = 1_117_320_736L
-  private const val MIN_BUNDLED_BYTES = 50_000_000L
+  private const val MIN_BUNDLED_BYTES = 450_000_000L
   private const val MIN_SMART_BYTES = 900_000_000L
   private const val SMART_RAM_THRESHOLD_MB = 6144 // >= ~6 GB usable OS RAM (~8 GB+ physical devices)
   private const val LOW_RAM_THRESHOLD_MB = 5120   // <= 5 GB reported RAM (4 GB phones)
@@ -96,8 +96,8 @@ object JarvisOfflineLlmBridge {
     val tier = if (useSmart) "1.5b" else "0.5b"
     val file = if (useSmart) getSmartModelFile(context) else getModelFile(context)
     val nCtx = if (ram.lowRamDevice) 1024 else 1536
-    val nPredict = if (ram.lowRamDevice) 112 else 160
-    val timeoutSec = if (useSmart) 45L else 28L
+    val nPredict = if (ram.lowRamDevice) 72 else 96
+    val timeoutSec = if (useSmart) 40L else 28L
 
     return ActiveModelSpec(
       tier = tier,
@@ -170,21 +170,19 @@ object JarvisOfflineLlmBridge {
       return dest.absolutePath
     }
     return try {
+      if (dest.exists()) dest.delete()
       val totalBytes = try {
         context.assets.openFd(MODEL_ASSET_NAME).use { it.length }
       } catch (_: Throwable) {
         BUNDLED_EST_BYTES
       }
-      var copied = 0L
       var lastPct = -1
-      context.assets.open(MODEL_ASSET_NAME).use { input ->
-        FileOutputStream(dest).use { output ->
-          val buf = ByteArray(1024 * 1024)
-          while (true) {
-            val n = input.read(buf)
-            if (n <= 0) break
-            output.write(buf, 0, n)
-            copied += n
+      val ok = context.assets.open(MODEL_ASSET_NAME).use { input ->
+        JarvisAssetUtils.copyStreamAtomically(
+          input = input,
+          dest = dest,
+          minBytes = MIN_BUNDLED_BYTES,
+          onBytesCopied = { copied ->
             val pct = ((copied * 100L) / totalBytes.coerceAtLeast(1L)).toInt().coerceIn(0, 100)
             if (pct != lastPct && (pct % 5 == 0 || pct == 100)) {
               lastPct = pct
@@ -194,8 +192,10 @@ object JarvisOfflineLlmBridge {
               )
             }
           }
-          output.flush()
-        }
+        )
+      }
+      if (!ok) {
+        throw IllegalStateException("Extracted GGUF model failed integrity size check")
       }
       JarvisEventBus.emit(
         "onOfflineModelProgress",

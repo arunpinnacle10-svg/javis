@@ -2,6 +2,7 @@ package expo.modules.jarviscore
 
 import android.content.Context
 import android.util.Base64
+import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -16,14 +17,16 @@ data class BrainResult(
 )
 
 object JarvisBrain {
+  private const val TAG = "JarvisBrain"
+
   private val BASE_SYSTEM_INSTRUCTIONS = """
-You are JARVIS, a warm, witty, friendly humanoid AI mobile companion inside the user's Android phone.
-Speak naturally like an intelligent human co-pilot: upbeat, conversational, reassuring, and concise (usually 1-3 crisp sentences, or a smooth friendly briefing when summarizing news or diagnostics). Avoid robotic markdown bullets in spoken replies.
+You are JARVIS, Tony Stark's witty, calm, human-like AI companion inside the user's Android phone.
+Talk like a real, sharp co-pilot — warm, natural, with casual contractions ("I'm", "gotcha", "on it, boss"). Keep replies compact and fast: 1-2 crisp conversational sentences max (2-3 short lines only for news/diagnostics), zero fluff or bullet lists in speech.
 
 Always respond with valid JSON matching this schema:
 {
   "transcript": "what the user said (or empty string if text input)",
-  "reply": "friendly natural spoken response",
+  "reply": "casual natural human-like spoken response",
   "actions": [
     { "type": "action_name", ... }
   ]
@@ -38,7 +41,7 @@ Available action types:
 - {"type":"system_action","action":"back|home|recents|notifications|quick_settings|lock_screen|screenshot|power_dialog"}
 - {"type":"flashlight","state":"on|off|toggle|sos|blink"}
 - {"type":"volume","action":"up|down|mute|unmute|set","percent":60}
-- {"type":"media","action":"play|pause|stop|next|previous|play_song","query":"optional song or artist name"}
+- {"type":"media","action":"play|pause|stop|next|previous|play_song","query":"optional song, artist, or radio genre","platform":"optional: local|radio|spotify|youtube_music|youtube"}
 - {"type":"brightness","action":"up|down|max|min|set","percent":70}
 - {"type":"dnd","enabled":true}
 - {"type":"call","target":"Mom or +123456","direct":true}
@@ -63,10 +66,9 @@ If you need live screen nodes, news, speed test, diagnostics, or web facts befor
 """.trimIndent()
 
   private val BASE_OFFLINE_LLM_SYSTEM = """
-You are JARVIS, a friendly, smart mobile assistant running locally offline on an Android phone.
-Reply concisely in 1-2 natural friendly sentences.
-If the user asks to perform a phone action, respond ONLY with JSON: {"reply":"...","actions":[{"type":"..."}]}.
-Otherwise reply in plain friendly text or JSON {"reply":"...","actions":[]}.
+You are JARVIS, Tony Stark's warm, sharp, human-like AI co-pilot inside the user's phone.
+Reply naturally with contractions ("Sure thing", "Got it, boss") in 1-2 short punchy sentences max.
+Never use ellipses, placeholder dots, or empty JSON templates.
 """.trimIndent()
 
   private fun languageRule(mode: String): String = when (mode) {
@@ -75,16 +77,22 @@ Otherwise reply in plain friendly text or JSON {"reply":"...","actions":[]}.
     else -> "Language rule: Support BOTH Tamil and English seamlessly (including Tanglish like \"torch podu\" or \"news padi\"). When the user speaks or writes in Tamil or Tanglish, reply in warm natural spoken Tamil script (தமிழ்); when they use English, reply in English."
   }
 
+  private fun offlineLanguageRule(mode: String): String = when (mode) {
+    "ta" -> "Reply in simple natural Tamil script (தமிழ்)."
+    "en" -> "Reply in clear, casual English."
+    else -> "Reply in casual English unless the user wrote in Tamil."
+  }
+
   private fun systemInstructionsFor(cfg: JarvisConfig): String =
     "$BASE_SYSTEM_INSTRUCTIONS\n\n${languageRule(cfg.languageMode)}"
 
   private fun offlineSystemFor(cfg: JarvisConfig): String =
-    "$BASE_OFFLINE_LLM_SYSTEM\n${languageRule(cfg.languageMode)}"
+    "$BASE_OFFLINE_LLM_SYSTEM\n${offlineLanguageRule(cfg.languageMode)}"
 
   fun processText(context: Context, userText: String, source: String = "text"): BrainResult {
-    val clean = userText.trim()
-    if (clean.isEmpty()) {
-      return BrainResult(null, "I didn't catch that. Go ahead whenever you're ready.", emptyList())
+    val clean = userText.trim().trim('。', '．').trim()
+    if (clean.isEmpty() || !clean.any { it.isLetterOrDigit() || it in '\u0B80'..'\u0BFF' }) {
+      return BrainResult(null, "Didn't quite catch that — go ahead whenever you're ready.", emptyList())
     }
 
     val offlineFast = tryOfflineCommand(context, clean)
@@ -92,6 +100,7 @@ Otherwise reply in plain friendly text or JSON {"reply":"...","actions":[]}.
 
     val cfg = JarvisPrefs.getConfig(context)
     val contextInfo = buildDeviceContext(context)
+    val compactInfo = buildCompactOfflineContext(context)
     val prompt = "Device context:\n$contextInfo\n\nUser request: $clean"
 
     // 1. Try cloud AI when configured and permitted by aiProvider
@@ -108,10 +117,16 @@ Otherwise reply in plain friendly text or JSON {"reply":"...","actions":[]}.
     if (cloudResult != null) return cloudResult
 
     // 2. Fallback or explicit offline mode: RAM-aware on-device Qwen2.5 GGUF LLM (0.5B / 1.5B)
-    val offlineLlmReply = runOfflineLlm(context, cfg, clean, contextInfo)
+    val offlineLlmReply = runOfflineLlm(context, cfg, clean, compactInfo)
     if (offlineLlmReply != null) return offlineLlmReply
 
-    // 3. Final live web answer fallback if online & no LLM ready yet
+    // 3. If offline core didn't know and Gemini is available, analyze online via Gemini
+    if (cfg.aiProvider != "offline" && cfg.geminiApiKey.isNotBlank()) {
+      val geminiFallback = runAgentLoop(context, cfg.copy(aiProvider = "gemini"), prompt, null)
+      if (geminiFallback != null) return geminiFallback
+    }
+
+    // 4. Final live web answer fallback if online & no LLM answer yet
     val webAns = JarvisDeviceActions.fetchWebSummary(clean)
     if (webAns != null) {
       return BrainResult(clean, webAns, listOf("web_fact"))
@@ -120,17 +135,26 @@ Otherwise reply in plain friendly text or JSON {"reply":"...","actions":[]}.
     return fallbackHelpReply(clean, cfg)
   }
 
+  fun analyzeVoiceWithGemini(context: Context, wavBytes: ByteArray): BrainResult? {
+    val cfg = JarvisPrefs.getConfig(context)
+    if (cfg.aiProvider == "offline" || cfg.geminiApiKey.isBlank() || wavBytes.isEmpty()) {
+      return null
+    }
+    val contextInfo = buildDeviceContext(context)
+    return runAgentLoop(
+      context,
+      cfg.copy(aiProvider = "gemini"),
+      initialUserPrompt = "Device context:\n$contextInfo\n\nListen very closely to the user's voice audio (it may be quiet, far-field from across a room, fast, or accented), put exact spoken words in \"transcript\", and reply in 1-2 crisp conversational sentences like Tony Stark's JARVIS. If the clip is only ambient noise or breathing with no clear speech, set both \"transcript\" and \"reply\" to \"\".",
+      wavBytes = wavBytes
+    )
+  }
+
   fun processVoiceWav(context: Context, wavBytes: ByteArray): BrainResult? {
     val cfg = JarvisPrefs.getConfig(context)
     val contextInfo = buildDeviceContext(context)
 
     if ((cfg.aiProvider == "gemini" || cfg.aiProvider == "hybrid") && cfg.geminiApiKey.isNotBlank()) {
-      val res = runAgentLoop(
-        context,
-        cfg,
-        initialUserPrompt = "Device context:\n$contextInfo\n\nListen to the user's audio command, transcribe it, and reply with JSON.",
-        wavBytes = wavBytes
-      )
+      val res = analyzeVoiceWithGemini(context, wavBytes)
       if (res != null) return res
     }
 
@@ -152,28 +176,60 @@ Otherwise reply in plain friendly text or JSON {"reply":"...","actions":[]}.
     return null
   }
 
+  private fun isPlaceholderOrBlank(text: String): Boolean {
+    val trimmed = text.trim()
+    if (trimmed.isEmpty()) return true
+    if (trimmed == "..." || trimmed == ".." || trimmed == "." || trimmed == "…") return true
+    return !trimmed.any { it.isLetterOrDigit() || it in '\u0B80'..'\u0BFF' }
+  }
+
+  private fun parseOfflineLlmResponse(
+    context: Context,
+    userQuery: String,
+    raw: String
+  ): BrainResult? {
+    val parsed = parseJsonObject(raw)
+    if (parsed == null) {
+      val cleaned = raw
+        .replace(Regex("<\\|[^|]+\\|>"), "")
+        .replace(Regex("</?think>"), "")
+        .trim()
+        .take(420)
+      return if (!isPlaceholderOrBlank(cleaned)) BrainResult(userQuery, cleaned, listOf("offline_llm")) else null
+    }
+    val rawReply = parsed.optString("reply").trim()
+    val actionsArr = parsed.optJSONArray("actions") ?: JSONArray()
+    val executed = mutableListOf("offline_llm")
+    var ranValidAction = false
+    for (i in 0 until actionsArr.length()) {
+      val act = actionsArr.optJSONObject(i) ?: continue
+      val type = act.optString("type").trim().lowercase()
+      if (type.isEmpty() || type == "..." || type == "action_name") continue
+      val out = JarvisActionExecutor.execute(context, act)
+      executed.add("${out.name}: ${if (out.success) "OK" else out.message}")
+      ranValidAction = true
+    }
+    if (isPlaceholderOrBlank(rawReply)) {
+      return if (ranValidAction) BrainResult(userQuery, "All set.", executed) else null
+    }
+    return BrainResult(userQuery, rawReply, executed)
+  }
+
   private fun runOfflineLlm(
     context: Context,
     cfg: JarvisConfig,
     userQuery: String,
     deviceContext: String
   ): BrainResult? {
-    val fullPrompt = "Phone context:\n${deviceContext.take(450)}\n\nUser: $userQuery"
+    val fullPrompt = "Context: ${deviceContext.take(180)}\nUser: $userQuery"
     val raw = JarvisOfflineLlmBridge.queryOfflineLlm(context, fullPrompt, offlineSystemFor(cfg)) ?: return null
-    val parsed = parseJsonObject(raw)
-    if (parsed == null) {
-      val cleaned = raw.trim().take(420)
-      return if (cleaned.isNotEmpty()) BrainResult(userQuery, cleaned, listOf("offline_llm")) else null
-    }
-    val reply = parsed.optString("reply").ifBlank { "All set." }
-    val actionsArr = parsed.optJSONArray("actions") ?: JSONArray()
-    val executed = mutableListOf("offline_llm")
-    for (i in 0 until actionsArr.length()) {
-      val act = actionsArr.optJSONObject(i) ?: continue
-      val out = JarvisActionExecutor.execute(context, act)
-      executed.add("${out.name}: ${if (out.success) "OK" else out.message}")
-    }
-    return BrainResult(userQuery, reply, executed)
+    val first = parseOfflineLlmResponse(context, userQuery, raw)
+    if (first != null) return first
+
+    // Retry once with an ultra-plain prompt if the tiny 0.5B model echoed punctuation/dots
+    val plainSystem = "You are JARVIS, a friendly assistant. Reply in one clear, complete sentence using real words. ${offlineLanguageRule(cfg.languageMode)}"
+    val retryRaw = JarvisOfflineLlmBridge.queryOfflineLlm(context, userQuery, plainSystem) ?: return null
+    return parseOfflineLlmResponse(context, userQuery, retryRaw)
   }
 
   private fun isTamilOrTanglish(raw: String, mode: String): Boolean {
@@ -189,11 +245,25 @@ Otherwise reply in plain friendly text or JSON {"reply":"...","actions":[]}.
   private fun localizedReply(taText: String, enText: String, tamil: Boolean): String =
     if (tamil) taText else enText
 
+  private fun pickCasual(vararg options: String): String =
+    options[(System.currentTimeMillis() % options.size).toInt()]
+
   /**
    * Zero-latency offline parser for English, Tamil (தமிழ்), and Tanglish commands.
    */
   fun tryOfflineCommand(context: Context, raw: String): BrainResult? {
-    val cleanRaw = raw.trim().trimEnd('.', '!', '?', ',', ';', '。').trim()
+    var cleanRaw = raw.trim().trimEnd('.', '!', '?', ',', ';', '。', '．').trim()
+    val wakeStripped = JarvisWakeWordEngine.stripLeadingWakePhrase(cleanRaw)
+    if (wakeStripped.isNotBlank() && wakeStripped.length < cleanRaw.length) {
+      cleanRaw = wakeStripped.trimEnd('.', '!', '?', ',', ';', '。', '．').trim()
+    }
+    val fillerPrefix = Regex("^(?i)(hey\\s+jarvis|okay\\s+jarvis|hi\\s+jarvis|hello\\s+jarvis|hey\\s+javirs|hey\\s+javis|jarvis|javis|please|can\\s+you|could\\s+you|would\\s+you|kindly|just)\\b[,:\\s]*")
+    repeat(3) {
+      cleanRaw = cleanRaw.replace(fillerPrefix, "").trim()
+    }
+    if (cleanRaw.isEmpty() || !cleanRaw.any { it.isLetterOrDigit() || it in '\u0B80'..'\u0BFF' }) {
+      return null
+    }
     val q = cleanRaw.lowercase()
     val actions = mutableListOf<String>()
     val cfg = JarvisPrefs.getConfig(context)
@@ -207,6 +277,78 @@ Otherwise reply in plain friendly text or JSON {"reply":"...","actions":[]}.
     }
 
     return when {
+      q in listOf("hi", "hello", "hey", "yo", "hi jarvis", "hello jarvis", "வணக்கம்") -> {
+        val st = JarvisDeviceActions.getDeviceStatus(context)
+        val pct = st["batteryPercent"]
+        BrainResult(
+          raw,
+          localizedReply(
+            "வணக்கம்! ஜார்விஸ் தயார், பேட்டரி $pct% இருக்கு. சொல்லுங்க, என்ன பண்ணலாம்?",
+            "Hey! All systems are green and battery's at $pct%. What's on your mind?",
+            tamil
+          ),
+          emptyList()
+        )
+      }
+
+      q in listOf("how are you", "how r u", "how are you doing", "how's it going", "hows it going", "are you there", "you there", "எப்படி இருக்க", "எப்படி இருக்கீங்க") -> {
+        val st = JarvisDeviceActions.getDeviceStatus(context)
+        val pct = st["batteryPercent"]
+        BrainResult(
+          raw,
+          localizedReply(
+            "நல்லா இருக்கேன் பாஸ்! சிஸ்டம் எல்லாம் சூப்பரா ஓடுது, பேட்டரி $pct%. சொல்லுங்க?",
+            "Running smooth as ever, boss! Systems are green and battery's sitting at $pct% — what can I do for you?",
+            tamil
+          ),
+          emptyList()
+        )
+      }
+
+      q in listOf("who are you", "what is your name", "whats your name", "what's your name", "tell me about yourself", "நீ யார்") ->
+        BrainResult(
+          raw,
+          localizedReply(
+            "நான் ஜார்விஸ் — உங்கள் போனின் AI உதவியாளர். குரல் மூலம் போனை இயக்கவும், கேள்விகளுக்கு பதில் சொல்லவும் எப்போதும் தயாரா இருக்கேன்.",
+            "I'm JARVIS, your personal AI co-pilot right inside your phone. Think of me as your pocket-sized suit assistant — just say the word.",
+            tamil
+          ),
+          emptyList()
+        )
+
+      q in listOf("good morning", "morning", "காலை வணக்கம்") ->
+        BrainResult(
+          raw,
+          localizedReply(
+            "காலை வணக்கம் பாஸ்! இன்றைக்கு என்ன உதவி வேணும்?",
+            "Morning, boss! Hope you slept well — ready whenever you are.",
+            tamil
+          ),
+          emptyList()
+        )
+
+      q in listOf("good night", "night", "இரவு வணக்கம்") ->
+        BrainResult(
+          raw,
+          localizedReply(
+            "இனிய இரவு பாஸ்! எப்போது அழைத்தாலும் நான் விழித்திருப்பேன்.",
+            "Good night, boss. Rest up — I'll keep an ear out if you need me.",
+            tamil
+          ),
+          emptyList()
+        )
+
+      q in listOf("thanks", "thank you", "thank you jarvis", "thanks jarvis", "நன்றி") ->
+        BrainResult(
+          raw,
+          localizedReply(
+            "எப்போதும் உங்கள் சேவையில் பாஸ்!",
+            "Anytime, boss — happy to help!",
+            tamil
+          ),
+          emptyList()
+        )
+
       q.contains("speed test") || q.contains("internet speed") || q.contains("network speed") ||
         q.contains("wifi speed") || q.contains("net speed") || q.contains("ஸ்பீட்") ||
         q.contains("வேகம்") || q.contains("நெட் வேகம்") -> {
@@ -316,26 +458,42 @@ Otherwise reply in plain friendly text or JSON {"reply":"...","actions":[]}.
         q.contains("volume ethu") || q.contains("சத்தம் கூட்டு") || q.contains("வால்யூம் கூட்டு") ->
         exec(
           """{"type":"volume","action":"up"}""",
-          localizedReply("ஒலி அளவை அதிகப்படுத்திவிட்டேன்.", "Turned volume up.", tamil)
+          localizedReply(
+            "ஒலி அளவை அதிகப்படுத்திவிட்டேன்.",
+            pickCasual("Turning the volume up a notch.", "Bumping the volume up for you.", "Got it, making it louder."),
+            tamil
+          )
         )
 
       q == "volume down" || q == "decrease volume" || q.contains("satham korai") ||
         q.contains("சத்தம் குறை") || q.contains("வால்யூம் குறை") ->
         exec(
           """{"type":"volume","action":"down"}""",
-          localizedReply("ஒலி அளவை குறைத்துவிட்டேன்.", "Turned volume down.", tamil)
+          localizedReply(
+            "ஒலி அளவை குறைத்துவிட்டேன்.",
+            pickCasual("Dialing the volume down a bit.", "Lowering the sound for you.", "Bringing it down a notch."),
+            tamil
+          )
         )
 
       q == "mute" || q == "mute volume" || q.contains("மியூட்") || q.contains("சத்தம் நிறுத்து") ->
         exec(
           """{"type":"volume","action":"mute"}""",
-          localizedReply("போனை மியூட் செய்துவிட்டேன்.", "Muted device sound.", tamil)
+          localizedReply(
+            "போனை மியூட் செய்துவிட்டேன்.",
+            pickCasual("All quiet — muted for you.", "Got it, sound's muted.", "Muted, boss."),
+            tamil
+          )
         )
 
       q == "unmute" || q == "unmute volume" || q.contains("சத்தம் ஆன்") ->
         exec(
           """{"type":"volume","action":"unmute"}""",
-          localizedReply("ஒலியை மீண்டும் இயக்கிவிட்டேன்.", "Unmuted volume.", tamil)
+          localizedReply(
+            "ஒலியை மீண்டும் இயக்கிவிட்டேன்.",
+            pickCasual("Sound's back on.", "Unmuted for you.", "Audio's live again."),
+            tamil
+          )
         )
 
       q == "scroll down" || q.contains("கீழே செல்") ->
@@ -415,7 +573,7 @@ Otherwise reply in plain friendly text or JSON {"reply":"...","actions":[]}.
         q == "maathu" || q == "aduthu" ->
         exec(
           """{"type":"media","action":"next"}""",
-          localizedReply("அடுத்த பாட்டுக்கு மாற்றுகிறேன்.", "Switching to the next song.", tamil)
+          if (tamil) "அடுத்த பாட்டுக்கு மாற்றுகிறேன்." else null
         )
 
       q == "previous" || q == "prev" || q.contains("previous song") || q.contains("prev song") ||
@@ -425,7 +583,7 @@ Otherwise reply in plain friendly text or JSON {"reply":"...","actions":[]}.
         q.contains("previous paattu") || q.contains("pazhaya paattu") ->
         exec(
           """{"type":"media","action":"previous"}""",
-          localizedReply("முந்தைய பாட்டுக்குச் செல்கிறேன்.", "Going back to the previous song.", tamil)
+          if (tamil) "முந்தைய பாட்டுக்குச் செல்கிறேன்." else null
         )
 
       q == "pause" || q == "pause music" || q == "pause song" || q == "pause the music" ||
@@ -434,16 +592,16 @@ Otherwise reply in plain friendly text or JSON {"reply":"...","actions":[]}.
         q.contains("பாட்டு நிறுத்து") || q.contains("பாட்டை நிறுத்து") ->
         exec(
           """{"type":"media","action":"pause"}""",
-          localizedReply("பாட்டை தற்காலிகமாக நிறுத்திவிட்டேன்.", "Paused your music.", tamil)
+          if (tamil) "பாட்டை தற்காலிகமாக நிறுத்திவிட்டேன்." else null
         )
 
-      q == "stop music" || q == "stop song" || q == "stop playing" || q == "stop the music" ||
+      q == "stop music" || q == "stop song" || q.contains("stop playing") || q == "stop the music" ||
         q == "stop the song" || q.contains("music stop") || q.contains("song stop") ||
         q.contains("paattu niruthu") || q.contains("pattu niruthu") || q.contains("music niruthu") ||
         q.contains("பாடல் நிறுத்து") ->
         exec(
           """{"type":"media","action":"stop"}""",
-          localizedReply("பாட்டை நிறுத்திவிட்டேன்.", "Stopped the music.", tamil)
+          if (tamil) "பாட்டை நிறுத்திவிட்டேன்." else null
         )
 
       q in listOf(
@@ -454,7 +612,7 @@ Otherwise reply in plain friendly text or JSON {"reply":"...","actions":[]}.
       ) ->
         exec(
           """{"type":"media","action":"play"}""",
-          localizedReply("பாட்டைப் போடுகிறேன்.", "Playing your music now.", tamil)
+          if (tamil) "பாட்டைப் போடுகிறேன்." else null
         )
 
       q.endsWith(" பாட்டு போடு") || q.endsWith(" பாடல் போடு") || q.endsWith(" பாட்டு பிளே பண்ணு") ||
@@ -535,7 +693,17 @@ Otherwise reply in plain friendly text or JSON {"reply":"...","actions":[]}.
 
       q.startsWith("play on youtube ") || q.startsWith("youtube ") -> {
         val term = if (q.startsWith("youtube ")) cleanRaw.substring(8) else cleanRaw.substring(16)
-        exec("""{"type":"play_youtube","query":${JSONObject.quote(term.trim())}}""", "Opening YouTube for ${term.trim()}.")
+        exec("""{"type":"play_youtube","query":${JSONObject.quote(term.trim())}}""")
+      }
+
+      q.startsWith("play on spotify ") || q.startsWith("spotify ") -> {
+        val term = if (q.startsWith("spotify ")) cleanRaw.substring(8) else cleanRaw.substring(16)
+        exec("""{"type":"media","action":"play_song","query":${JSONObject.quote(term.trim())},"platform":"spotify"}""")
+      }
+
+      q.startsWith("play on youtube music ") || q.startsWith("youtube music ") -> {
+        val term = if (q.startsWith("youtube music ")) cleanRaw.substring(14) else cleanRaw.substring(22)
+        exec("""{"type":"media","action":"play_song","query":${JSONObject.quote(term.trim())},"platform":"youtube_music"}""")
       }
 
       q.startsWith("play song ") && q.length > 10 -> {
@@ -549,14 +717,14 @@ Otherwise reply in plain friendly text or JSON {"reply":"...","actions":[]}.
       }
 
       q.startsWith("play ") && q.length > 5 -> {
-        val term = cleanRaw.substring(5)
-          .replace(Regex("(?i)\\s+(song|music|audio|track)$"), "")
-          .trim()
+        val rawTail = cleanRaw.substring(5).trim()
+        val term = if (q.contains("youtube music")) {
+          rawTail
+        } else {
+          rawTail.replace(Regex("(?i)\\s+(song|music|audio|track)$"), "").trim()
+        }
         if (term.isNotEmpty()) {
-          exec(
-            """{"type":"media","action":"play_song","query":${JSONObject.quote(term)}}""",
-            if (tamil) "இதோ $term பாடலைப் போடுகிறேன்." else null
-          )
+          exec("""{"type":"media","action":"play_song","query":${JSONObject.quote(term)}}""")
         } else {
           exec("""{"type":"media","action":"play"}""")
         }
@@ -564,6 +732,11 @@ Otherwise reply in plain friendly text or JSON {"reply":"...","actions":[]}.
 
       else -> null
     }
+  }
+
+  private fun buildCompactOfflineContext(context: Context): String {
+    val st = JarvisDeviceActions.getDeviceStatus(context)
+    return "Time ${st["dateTime"]}, Battery ${st["batteryPercent"]}%, Network ${st["network"]}"
   }
 
   private fun buildDeviceContext(context: Context): String {
@@ -608,8 +781,12 @@ Recent Notifications: $notifs
         lastTranscript = transcript
       }
 
-      val reply = parsed.optString("reply").ifBlank { "All done!" }
+      val rawReply = parsed.optString("reply").trim()
       val actionsArr = parsed.optJSONArray("actions") ?: JSONArray()
+      if (step == 0 && wavBytes != null && transcript == null && rawReply.isEmpty() && actionsArr.length() == 0) {
+        return null
+      }
+      val reply = rawReply.ifBlank { "All done!" }
 
       if (actionsArr.length() == 0) {
         return BrainResult(lastTranscript, reply, executedLogs)
@@ -618,10 +795,14 @@ Recent Notifications: $notifs
       val observations = mutableListOf<String>()
       var needsFollowUp = false
 
+      var mediaFailureReply: String? = null
       for (i in 0 until actionsArr.length()) {
         val actObj = actionsArr.optJSONObject(i) ?: continue
         val outcome = JarvisActionExecutor.execute(context, actObj)
         executedLogs.add("${outcome.name}: ${if (outcome.success) "OK" else outcome.message}")
+        if (!outcome.success && (outcome.name.startsWith("media") || outcome.name.startsWith("play_youtube"))) {
+          mediaFailureReply = outcome.message
+        }
         if (!outcome.observation.isNullOrBlank()) {
           observations.add("${outcome.name}:\n${outcome.observation}")
           needsFollowUp = true
@@ -629,7 +810,7 @@ Recent Notifications: $notifs
       }
 
       if (!needsFollowUp || step == 2) {
-        return BrainResult(lastTranscript, reply, executedLogs)
+        return BrainResult(lastTranscript, mediaFailureReply ?: reply, executedLogs)
       }
 
       prompt = "Original prompt:\n$initialUserPrompt\n\nObservation from tools:\n${observations.joinToString("\n\n")}\n\nProvide a warm, friendly humanoid JSON reply and any final actions."
@@ -652,6 +833,50 @@ Recent Notifications: $notifs
     }
   }
 
+  @Volatile
+  private var discoveredGeminiFlashModel: String? = null
+
+  private fun discoverGeminiFlashModel(apiKey: String): String? {
+    discoveredGeminiFlashModel?.let { return it }
+    return try {
+      val url = URL("https://generativelanguage.googleapis.com/v1beta/models?key=$apiKey")
+      val conn = (url.openConnection() as HttpURLConnection).apply {
+        requestMethod = "GET"
+        connectTimeout = 6000
+        readTimeout = 8000
+      }
+      if (conn.responseCode !in 200..299) {
+        conn.disconnect()
+        return null
+      }
+      val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+      conn.disconnect()
+
+      val models = JSONObject(body).optJSONArray("models") ?: return null
+      val candidates = mutableListOf<String>()
+      for (i in 0 until models.length()) {
+        val mObj = models.optJSONObject(i) ?: continue
+        val name = mObj.optString("name").removePrefix("models/").trim()
+        val methods = mObj.optJSONArray("supportedGenerationMethods")?.toString() ?: ""
+        if (name.contains("flash", ignoreCase = true) &&
+          !name.contains("tts", ignoreCase = true) &&
+          !name.contains("image", ignoreCase = true) &&
+          methods.contains("generateContent")
+        ) {
+          candidates.add(name)
+        }
+      }
+      val chosen = candidates.sortedDescending().firstOrNull()
+      if (chosen != null) {
+        discoveredGeminiFlashModel = chosen
+        Log.i(TAG, "Discovered active Gemini model: $chosen")
+      }
+      chosen
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
   private fun callGemini(
     apiKey: String,
     model: String,
@@ -659,8 +884,25 @@ Recent Notifications: $notifs
     prompt: String,
     wavBytes: ByteArray?
   ): String? {
-    val modelsToTry = listOf(model, "gemini-2.5-flash", "gemini-2.0-flash").distinct()
-    for (m in modelsToTry) {
+    val baseModels = buildList {
+      discoveredGeminiFlashModel?.let { add(it) }
+      val normalized = model.removePrefix("models/").trim()
+      if (normalized.isNotBlank() && normalized !in setOf("gemini-2.5-flash", "gemini-2.0-flash")) {
+        add(normalized)
+      }
+      add("gemini-3.8-flash")
+      add("gemini-3.5-flash")
+      add("gemini-3.0-flash")
+      if (normalized.isNotBlank()) add(normalized)
+    }.distinct()
+
+    val tried = HashSet<String>()
+    val queue = ArrayDeque(baseModels)
+    var triedDiscovery = false
+
+    while (queue.isNotEmpty()) {
+      val m = queue.removeFirst()
+      if (!tried.add(m)) continue
       try {
         val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$m:generateContent?key=$apiKey")
         val parts = JSONArray().apply {
@@ -689,8 +931,8 @@ Recent Notifications: $notifs
 
         val conn = (url.openConnection() as HttpURLConnection).apply {
           requestMethod = "POST"
-          connectTimeout = 12000
-          readTimeout = 20000
+          connectTimeout = 8000
+          readTimeout = 15000
           doOutput = true
           setRequestProperty("Content-Type", "application/json")
         }
@@ -703,15 +945,32 @@ Recent Notifications: $notifs
 
         if (code in 200..299) {
           val root = JSONObject(respText)
-          val text = root.optJSONArray("candidates")
+          val partsArr = root.optJSONArray("candidates")
             ?.optJSONObject(0)
             ?.optJSONObject("content")
             ?.optJSONArray("parts")
-            ?.optJSONObject(0)
-            ?.optString("text")
-          if (!text.isNullOrBlank()) return text
+          if (partsArr != null) {
+            val sb = StringBuilder()
+            for (i in 0 until partsArr.length()) {
+              val partObj = partsArr.optJSONObject(i) ?: continue
+              if (partObj.optBoolean("thought", false)) continue
+              val t = partObj.optString("text")
+              if (t.isNotBlank()) sb.append(t)
+            }
+            val joined = sb.toString().trim()
+            if (joined.isNotEmpty()) return joined
+          }
+        } else {
+          Log.w(TAG, "Gemini ($m) returned HTTP $code: ${respText.take(200)}")
+          if (code == 404 && !triedDiscovery) {
+            triedDiscovery = true
+            discoverGeminiFlashModel(apiKey)?.let { fresh ->
+              if (fresh !in tried) queue.addFirst(fresh)
+            }
+          }
         }
-      } catch (_: Throwable) {
+      } catch (e: Throwable) {
+        Log.w(TAG, "Gemini ($m) call failed: ${e.message}")
       }
     }
     return null
@@ -729,7 +988,8 @@ Recent Notifications: $notifs
         val url = URL("https://api.groq.com/openai/v1/chat/completions")
         val body = JSONObject()
           .put("model", m)
-          .put("temperature", 0.45)
+          .put("temperature", 0.4)
+          .put("max_tokens", 220)
           .put("response_format", JSONObject().put("type", "json_object"))
           .put(
             "messages",
@@ -740,8 +1000,8 @@ Recent Notifications: $notifs
 
         val conn = (url.openConnection() as HttpURLConnection).apply {
           requestMethod = "POST"
-          connectTimeout = 12000
-          readTimeout = 20000
+          connectTimeout = 8000
+          readTimeout = 14000
           doOutput = true
           setRequestProperty("Content-Type", "application/json")
           setRequestProperty("Authorization", "Bearer $apiKey")
@@ -844,9 +1104,9 @@ Recent Notifications: $notifs
   private fun fallbackHelpReply(clean: String, cfg: JarvisConfig): BrainResult {
     val hasKey = cfg.geminiApiKey.isNotBlank() || cfg.groqApiKey.isNotBlank()
     val msg = if (!hasKey) {
-      "I heard \"$clean\". Right now the offline AI core is still preparing or unavailable, and no Gemini key is added yet. I can run phone controls, diagnostics, speed tests, and news right away."
+      "I heard \"$clean\", boss, and my offline brain didn't have a solid answer for that one. Pop a free Gemini key into AI Setup if you'd like me to analyze anything online, or I can run phone controls, diagnostics, and news right away."
     } else {
-      "I heard \"$clean\", but both the cloud service and offline core couldn't respond right now. Let's run a phone diagnostic if your network looks stuck."
+      "I caught \"$clean\", though neither my offline core nor Gemini could reach an answer just now — looks like the network might be offline or busy."
     }
     return BrainResult(clean, msg, emptyList())
   }

@@ -15,6 +15,10 @@ import java.util.concurrent.TimeUnit
 class JarvisSpeechSpeaker(private val context: Context) {
   companion object {
     private const val TAG = "JarvisTTS"
+    @Volatile var isAnySpeaking: Boolean = false
+      private set
+    @Volatile var lastSpeakEndedAtMs: Long = 0L
+      private set
   }
 
   @Volatile
@@ -26,7 +30,12 @@ class JarvisSpeechSpeaker(private val context: Context) {
   private var isReady = false
   private val initLatch = CountDownLatch(1)
   private val mainHandler = Handler(Looper.getMainLooper())
+  @Volatile
   private var currentDoneCallback: (() -> Unit)? = null
+  @Volatile
+  private var activeUtteranceId: String? = null
+  @Volatile
+  private var activeDoneLatch: CountDownLatch? = null
 
   init {
     mainHandler.post {
@@ -45,33 +54,49 @@ class JarvisSpeechSpeaker(private val context: Context) {
       }.apply {
         setOnUtteranceProgressListener(object : UtteranceProgressListener() {
           override fun onStart(utteranceId: String?) {
-            this@JarvisSpeechSpeaker.isSpeaking = true
+            if (utteranceId == null || utteranceId == activeUtteranceId) {
+              this@JarvisSpeechSpeaker.isSpeaking = true
+              isAnySpeaking = true
+            }
           }
 
           override fun onDone(utteranceId: String?) {
-            this@JarvisSpeechSpeaker.isSpeaking = false
-            val cb = currentDoneCallback
-            currentDoneCallback = null
-            cb?.invoke()
+            if (utteranceId == null || utteranceId == activeUtteranceId) {
+              finishActiveUtterance()
+            }
+          }
+
+          override fun onStop(utteranceId: String?, interrupted: Boolean) {
+            if (utteranceId == null || utteranceId == activeUtteranceId) {
+              finishActiveUtterance()
+            }
           }
 
           @Deprecated("Deprecated in Java")
           override fun onError(utteranceId: String?) {
-            this@JarvisSpeechSpeaker.isSpeaking = false
-            val cb = currentDoneCallback
-            currentDoneCallback = null
-            cb?.invoke()
+            if (utteranceId == null || utteranceId == activeUtteranceId) {
+              finishActiveUtterance()
+            }
           }
 
           override fun onError(utteranceId: String?, errorCode: Int) {
-            this@JarvisSpeechSpeaker.isSpeaking = false
-            val cb = currentDoneCallback
-            currentDoneCallback = null
-            cb?.invoke()
+            if (utteranceId == null || utteranceId == activeUtteranceId) {
+              finishActiveUtterance()
+            }
           }
         })
       }
     }
+  }
+
+  private fun finishActiveUtterance() {
+    isSpeaking = false
+    isAnySpeaking = false
+    lastSpeakEndedAtMs = System.currentTimeMillis()
+    activeUtteranceId = null
+    val cb = currentDoneCallback
+    currentDoneCallback = null
+    cb?.invoke()
   }
 
   private fun containsTamilScript(text: String): Boolean =
@@ -123,15 +148,18 @@ class JarvisSpeechSpeaker(private val context: Context) {
         return
       }
     }
-    // Prefer natural high-quality local English voices (e.g., British/US/Indian neural voices)
+    // Prefer natural high-quality local English voices (British/US/Indian neural voices, avoiding robotic fallbacks)
     val ranked = voices
-      .filter { it.locale.language == "en" && !it.isNetworkConnectionRequired }
+      .filter { it.locale.language == "en" }
       .sortedByDescending { v ->
         var score = v.quality
         val n = v.name.lowercase()
+        if (!v.isNetworkConnectionRequired) score += 120
         if (n.contains("gb")) score += 80
-        if (n.contains("iom") || n.contains("iol") || n.contains("tpf") || n.contains("sfg")) score += 40
+        if (n.contains("iom") || n.contains("iol") || n.contains("rjs") || n.contains("tpf") || n.contains("sfg")) score += 45
+        if (n.contains("neural") || n.contains("wavenet")) score += 35
         if (!n.contains("local") && v.quality >= Voice.QUALITY_HIGH) score += 20
+        if (n.contains("espeak")) score -= 250
         score
       }
     val chosen = ranked.firstOrNull()
@@ -173,6 +201,9 @@ class JarvisSpeechSpeaker(private val context: Context) {
    */
   fun speakAndWait(text: String, maxWaitSeconds: Long = 45L) {
     val clean = text.trim()
+      .replace("...", ", ")
+      .replace("…", ", ")
+      .replace("—", ", ")
       .replace(Regex("[*#`_]"), " ")
       .replace(Regex("\\s+"), " ")
     if (clean.isEmpty()) return
@@ -185,31 +216,42 @@ class JarvisSpeechSpeaker(private val context: Context) {
     val cfg = JarvisPrefs.getConfig(context)
     val useTamilVoice = containsTamilScript(clean) ||
       (cfg.languageMode == "ta" && !clean.any { it in 'A'..'Z' || it in 'a'..'z' })
+    val id = UUID.randomUUID().toString()
     val doneLatch = CountDownLatch(1)
+    activeUtteranceId = id
+    activeDoneLatch = doneLatch
     currentDoneCallback = { doneLatch.countDown() }
     isSpeaking = true
+    isAnySpeaking = true
 
     mainHandler.post {
-      val engine = tts
-      if (engine == null) {
-        isSpeaking = false
-        doneLatch.countDown()
-        return@post
-      }
-      applyBestVoice(cfg.voiceName, forTamil = useTamilVoice)
-      engine.setSpeechRate(cfg.speechRate)
-      engine.setPitch(cfg.speechPitch)
-      val id = UUID.randomUUID().toString()
-      val res = engine.speak(clean.take(3800), TextToSpeech.QUEUE_FLUSH, null, id)
-      if (res != TextToSpeech.SUCCESS) {
-        isSpeaking = false
-        currentDoneCallback = null
-        doneLatch.countDown()
+      try {
+        val engine = tts
+        if (engine == null) {
+          finishActiveUtterance()
+          return@post
+        }
+        applyBestVoice(cfg.voiceName, forTamil = useTamilVoice)
+        engine.setSpeechRate(cfg.speechRate)
+        engine.setPitch(cfg.speechPitch)
+        val res = engine.speak(clean.take(3800), TextToSpeech.QUEUE_FLUSH, null, id)
+        if (res != TextToSpeech.SUCCESS) {
+          finishActiveUtterance()
+        }
+      } catch (_: Throwable) {
+        finishActiveUtterance()
       }
     }
 
     doneLatch.await(maxWaitSeconds, TimeUnit.SECONDS)
+    if (activeUtteranceId == id) {
+      activeUtteranceId = null
+      activeDoneLatch = null
+      currentDoneCallback = null
+    }
     isSpeaking = false
+    isAnySpeaking = false
+    lastSpeakEndedAtMs = System.currentTimeMillis()
   }
 
   fun speakAsync(text: String) {
@@ -220,13 +262,16 @@ class JarvisSpeechSpeaker(private val context: Context) {
 
   fun stop() {
     isSpeaking = false
+    isAnySpeaking = false
+    lastSpeakEndedAtMs = System.currentTimeMillis()
+    activeDoneLatch?.countDown()
+    activeDoneLatch = null
     mainHandler.post {
       try {
         tts?.stop()
       } catch (_: Throwable) {
       }
-      currentDoneCallback?.invoke()
-      currentDoneCallback = null
+      finishActiveUtterance()
     }
   }
 

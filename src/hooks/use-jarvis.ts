@@ -21,6 +21,7 @@ const INITIAL_STATUS: JarvisStatus = {
   state: 'off',
   statusText: 'Standby',
   error: null,
+  stayAwakeUntilMs: 0,
   device: {
     batteryPercent: -1,
     isCharging: false,
@@ -43,6 +44,7 @@ const INITIAL_STATUS: JarvisStatus = {
     mediaAudio: false,
     writeSettings: false,
     dndPolicy: false,
+    bluetoothConnect: false,
   },
 };
 
@@ -52,7 +54,7 @@ const INITIAL_CONFIG: JarvisConfig = {
   aiProvider: 'hybrid',
   geminiApiKey: '',
   groqApiKey: '',
-  geminiModel: 'gemini-2.5-flash',
+  geminiModel: 'gemini-3.8-flash',
   groqModel: 'llama-3.3-70b-versatile',
   wakeSensitivity: 0.25,
   speakResponses: true,
@@ -66,6 +68,9 @@ const INITIAL_CONFIG: JarvisConfig = {
   voiceBiometricsEnabled: false,
   voiceMatchThreshold: 0.52,
   languageMode: 'auto',
+  farFieldCapture: true,
+  micSourceMode: 'auto' as const,
+  bluetoothMicEnabled: false,
 };
 
 const INITIAL_BIOMETRICS: JarvisBiometricsStatus = {
@@ -173,6 +178,7 @@ export function useJarvis() {
         statusText: ev.statusText,
         error: ev.error,
         serviceRunning: ev.serviceRunning,
+        stayAwakeUntilMs: ev.stayAwakeUntilMs ?? prev.stayAwakeUntilMs,
       }));
     });
 
@@ -279,6 +285,19 @@ export function useJarvis() {
     }
     await refresh();
   }, [refresh, status.state]);
+
+  const extendListening = useCallback(async () => {
+    await Haptics.selectionAsync();
+    await JarvisCore.requestRuntimePermissions();
+    await JarvisCore.extendListening();
+    await refresh();
+  }, [refresh]);
+
+  const sleepAwake = useCallback(async () => {
+    await Haptics.selectionAsync();
+    await JarvisCore.sleepAwake();
+    await refresh();
+  }, [refresh]);
 
   const sendCommand = useCallback(
     async (text: string, speakReply = true) => {
@@ -434,6 +453,8 @@ export function useJarvis() {
     refresh,
     toggleAlwaysAwake,
     triggerListenNow,
+    extendListening,
+    sleepAwake,
     sendCommand,
     updateSettings,
     requestRuntimePermissions,

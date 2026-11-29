@@ -16,7 +16,13 @@ object JarvisEventBus {
     private set
 
   @Volatile
+  var stayAwakeUntilMs: Long = 0L
+
+  @Volatile
   var isServiceRunning: Boolean = false
+
+  @Volatile
+  var activeMicLabel: String = ""
 
   private val listeners = CopyOnWriteArrayList<(String, Map<String, Any?>) -> Unit>()
 
@@ -38,7 +44,8 @@ object JarvisEventBus {
       "state" to state,
       "statusText" to lastStatusText,
       "error" to error,
-      "serviceRunning" to isServiceRunning
+      "serviceRunning" to isServiceRunning,
+      "stayAwakeUntilMs" to stayAwakeUntilMs.toDouble()
     )
     emit("onStateChange", payload)
   }

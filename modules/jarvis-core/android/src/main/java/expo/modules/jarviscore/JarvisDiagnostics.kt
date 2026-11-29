@@ -426,9 +426,10 @@ object JarvisDiagnostics {
     // 4. Restart background service if Always-Awake is configured on
     val cfg = JarvisPrefs.getConfig(context)
     val micOk = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-    if (cfg.alwaysAwake && micOk && !JarvisEventBus.isServiceRunning) {
-      JarvisForegroundService.start(context)
-      fixed.add("Restarted Always-Awake background listener")
+    if (cfg.alwaysAwake && micOk && !JarvisEventBus.isServiceRunning && !JarvisPrefs.shouldBlockAutoStart(context)) {
+      if (JarvisForegroundService.start(context)) {
+        fixed.add("Restarted Always-Awake background listener")
+      }
     }
 
     // 5. Check things Android blocks programmatic fixing for and guide/open if needed

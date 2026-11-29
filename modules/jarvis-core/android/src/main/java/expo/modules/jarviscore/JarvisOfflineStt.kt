@@ -9,7 +9,6 @@ import com.k2fsa.sherpa.onnx.OfflineMoonshineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
 import java.io.File
-import java.io.FileOutputStream
 
 /**
  * 100% offline speech-to-text supporting both:
@@ -40,7 +39,7 @@ class JarvisOfflineStt(private val context: Context) {
 
   private fun desiredEngine(): String {
     val mode = JarvisPrefs.getConfig(context).languageMode
-    return if (mode == "en") "moonshine" else "dolphin"
+    return if (mode == "ta") "dolphin" else "moonshine"
   }
 
   private fun hasBundledDolphin(): Boolean {
@@ -51,6 +50,9 @@ class JarvisOfflineStt(private val context: Context) {
       false
     }
   }
+
+  private fun isMeaningfulTranscript(text: String): Boolean =
+    text.any { it.isLetterOrDigit() || it in '\u0B80'..'\u0BFF' }
 
   @Synchronized
   fun ensureInitialized(): Boolean {
@@ -65,7 +67,7 @@ class JarvisOfflineStt(private val context: Context) {
 
     return try {
       val config = if (target == "dolphin") {
-        val dir = ensureAssetGroup("asr_multi", "asr_dolphin_v1", DOLPHIN_FILES)
+        val dir = JarvisAssetUtils.ensureAssetGroup(context, "asr_multi", "asr_dolphin_v1", DOLPHIN_FILES)
         OfflineRecognizerConfig(
           featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80, dither = 0.0f),
           modelConfig = OfflineModelConfig(
@@ -79,7 +81,7 @@ class JarvisOfflineStt(private val context: Context) {
           )
         )
       } else {
-        val dir = ensureAssetGroup("asr", "asr_moonshine_v1", MOONSHINE_FILES)
+        val dir = JarvisAssetUtils.ensureAssetGroup(context, "asr", "asr_moonshine_v1", MOONSHINE_FILES)
         OfflineRecognizerConfig(
           featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80, dither = 0.0f),
           modelConfig = OfflineModelConfig(
@@ -107,35 +109,27 @@ class JarvisOfflineStt(private val context: Context) {
     }
   }
 
-  private fun ensureAssetGroup(assetFolder: String, destFolder: String, files: List<String>): File {
-    val dir = File(context.filesDir, destFolder)
-    if (!dir.exists()) dir.mkdirs()
-
-    for (name in files) {
-      val dest = File(dir, name)
-      if (!dest.exists() || dest.length() == 0L) {
-        context.assets.open("$assetFolder/$name").use { input ->
-          FileOutputStream(dest).use { output ->
-            val buf = ByteArray(65536)
-            while (true) {
-              val n = input.read(buf)
-              if (n <= 0) break
-              output.write(buf, 0, n)
-            }
-          }
-        }
-      }
-    }
-    return dir
-  }
-
   @Synchronized
-  fun transcribePcm(pcm: ShortArray): String? {
+  fun transcribePcm(
+    pcm: ShortArray,
+    prepareAudio: Boolean = true,
+    farFieldMode: Boolean = true
+  ): String? {
     if (pcm.isEmpty()) return null
     if (!ensureInitialized()) return null
     val rec = recognizer ?: return null
 
-    val floatSamples = FloatArray(pcm.size) { idx -> pcm[idx] / 32768.0f }
+    val conditioned = if (prepareAudio) {
+      val cfg = JarvisPrefs.getConfig(context)
+      JarvisAudioDsp.preparePcmForStt(
+        pcm,
+        leadSilenceMs = 180,
+        trailSilenceMs = 240,
+        farFieldMode = farFieldMode && cfg.farFieldCapture,
+        neuralDenoiser = { samples -> JarvisNeuralAudio.denoiseUtterance(context, samples) }
+      )
+    } else pcm
+    val floatSamples = FloatArray(conditioned.size) { idx -> conditioned[idx] / 32768.0f }
     val stream = rec.createStream()
     return try {
       stream.acceptWaveform(floatSamples, SAMPLE_RATE)
@@ -145,7 +139,9 @@ class JarvisOfflineStt(private val context: Context) {
         .replace(CONTROL_TAG_REGEX, " ")
         .replace(Regex("\\s+"), " ")
         .trim()
-      cleaned.ifBlank { null }
+        .trim('。', '．', ',', ';', ':')
+        .trim()
+      if (cleaned.isNotEmpty() && isMeaningfulTranscript(cleaned)) cleaned else null
     } catch (e: Throwable) {
       Log.e(TAG, "Offline STT decode failed", e)
       null

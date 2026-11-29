@@ -54,7 +54,15 @@ class JarvisCoreModule : Module() {
         Manifest.permission.RECORD_AUDIO
       ) == PackageManager.PERMISSION_GRANTED
       if (cfg.alwaysAwake && micOk && !JarvisEventBus.isServiceRunning) {
-        JarvisForegroundService.start(context)
+        if (JarvisPrefs.consumeCrashRecoveryBlock(context)) {
+          JarvisEventBus.emitState(
+            "error",
+            "Always-Awake paused after a previous crash",
+            "Toggle Always Awake again to retry"
+          )
+        } else {
+          JarvisForegroundService.start(context)
+        }
       }
     }
 
@@ -102,15 +110,25 @@ class JarvisCoreModule : Module() {
 
       val device = JarvisDeviceActions.getDeviceStatus(context)
         .plus("hasTamilTts" to (speaker?.hasTamilVoice() ?: false))
+        .plus("activeMicLabel" to JarvisEventBus.activeMicLabel)
+        .plus("neuralEnhanceReady" to (JarvisNeuralAudio.hasBundledDenoiser(context) || JarvisNeuralAudio.hasBundledVad(context)))
+      val bluetoothOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        ContextCompat.checkSelfPermission(
+          context,
+          Manifest.permission.BLUETOOTH_CONNECT
+        ) == PackageManager.PERMISSION_GRANTED
+      } else true
 
       mapOf(
         "serviceRunning" to JarvisEventBus.isServiceRunning,
         "state" to JarvisEventBus.currentState,
         "statusText" to JarvisEventBus.lastStatusText,
         "error" to JarvisEventBus.lastError,
+        "stayAwakeUntilMs" to JarvisEventBus.stayAwakeUntilMs.toDouble(),
         "device" to device,
         "permissions" to mapOf(
           "microphone" to micOk,
+          "bluetoothConnect" to bluetoothOk,
           "notificationsPost" to notifPostOk,
           "accessibility" to JarvisAccessibilityService.isEnabled(),
           "notificationListener" to JarvisNotificationService.isEnabled(),
@@ -131,6 +149,9 @@ class JarvisCoreModule : Module() {
         add(Manifest.permission.RECORD_AUDIO)
         add(Manifest.permission.CALL_PHONE)
         add(Manifest.permission.READ_CONTACTS)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+          add(Manifest.permission.BLUETOOTH_CONNECT)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
           add(Manifest.permission.POST_NOTIFICATIONS)
           add(Manifest.permission.READ_MEDIA_AUDIO)
@@ -155,13 +176,21 @@ class JarvisCoreModule : Module() {
       if (!micOk) {
         return@AsyncFunction mapOf("started" to false, "reason" to "Microphone permission not granted.")
       }
+      JarvisPrefs.resetCrashGuards(context)
+      val started = JarvisForegroundService.start(context)
+      if (!started) {
+        return@AsyncFunction mapOf(
+          "started" to false,
+          "reason" to "Android blocked starting background microphone service."
+        )
+      }
       JarvisPrefs.setAlwaysAwake(context, true)
-      JarvisForegroundService.start(context)
       mapOf("started" to true)
     }
 
     AsyncFunction("stopAlwaysAwake") {
       val context = ctx
+      JarvisPrefs.resetCrashGuards(context)
       JarvisPrefs.setAlwaysAwake(context, false)
       JarvisForegroundService.stop(context)
       mapOf("stopped" to true)
@@ -176,7 +205,11 @@ class JarvisCoreModule : Module() {
       if (!micOk) {
         return@AsyncFunction mapOf("ok" to false, "reason" to "Microphone permission required.")
       }
-      JarvisForegroundService.triggerListenNow(context)
+      JarvisPrefs.resetCrashGuards(context)
+      val ok = JarvisForegroundService.triggerListenNow(context)
+      if (!ok) {
+        return@AsyncFunction mapOf("ok" to false, "reason" to "Android blocked starting voice service.")
+      }
       mapOf("ok" to true)
     }
 
@@ -190,6 +223,18 @@ class JarvisCoreModule : Module() {
       }
       speaker?.stop()
       true
+    }
+
+    // Manually extend stay-awake window (e.g., tap the orb)
+    AsyncFunction("extendListening") {
+      JarvisForegroundService.extendStayAwake(ctx)
+      mapOf("ok" to true)
+    }
+
+    // Drop out of 10-minute stay-awake early back to wake-word standby (or off)
+    AsyncFunction("sleepAwake") {
+      JarvisForegroundService.sleepStayAwake(ctx)
+      mapOf("ok" to true)
     }
 
     AsyncFunction("getConfig") {

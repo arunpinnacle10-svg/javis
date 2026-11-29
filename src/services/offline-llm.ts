@@ -14,6 +14,16 @@ let activeCtx: LlamaContext | null = null;
 let activeKey = '';
 let contextPromise: Promise<LlamaContext | null> | null = null;
 let idleReleaseTimer: ReturnType<typeof setTimeout> | null = null;
+let opQueue: Promise<unknown> = Promise.resolve();
+
+function serializeLlmOp<T>(fn: () => Promise<T>): Promise<T> {
+  const next = opQueue.then(fn, fn);
+  opQueue = next.then(
+    () => undefined,
+    () => undefined
+  );
+  return next;
+}
 
 function clearIdleTimer() {
   if (idleReleaseTimer) {
@@ -22,7 +32,7 @@ function clearIdleTimer() {
   }
 }
 
-export async function releaseOfflineLlmContext(): Promise<void> {
+async function releaseContextUnsafe(): Promise<void> {
   clearIdleTimer();
   const prev = activeCtx;
   activeCtx = null;
@@ -37,13 +47,18 @@ export async function releaseOfflineLlmContext(): Promise<void> {
   }
 }
 
+export function releaseOfflineLlmContext(): Promise<void> {
+  clearIdleTimer();
+  return serializeLlmOp(releaseContextUnsafe);
+}
+
 function scheduleIdleRelease(lowRamMode: boolean) {
   clearIdleTimer();
-  if (!lowRamMode) return;
-  // On 4 GB RAM devices, release GGUF memory 90s after inactivity so background wake word stays light
+  // Release idle native llama context so background wake/STT stays within OS memory limits
+  const delayMs = lowRamMode ? 90_000 : 240_000;
   idleReleaseTimer = setTimeout(() => {
     void releaseOfflineLlmContext();
-  }, 90_000);
+  }, delayMs);
 }
 
 async function resolveTargetConfig(opts?: OfflineLlmRuntimeOptions): Promise<{
@@ -66,7 +81,7 @@ async function resolveTargetConfig(opts?: OfflineLlmRuntimeOptions): Promise<{
   if (!modelPath) return null;
   const lowRamMode = opts?.lowRamMode ?? status.lowRamMode;
   const nCtx = opts?.nCtx ?? (lowRamMode ? 1024 : 1536);
-  const nPredict = opts?.nPredict ?? (lowRamMode ? 112 : 160);
+  const nPredict = opts?.nPredict ?? (lowRamMode ? 72 : 96);
   return { modelPath, nCtx, nPredict, lowRamMode };
 }
 
@@ -86,7 +101,7 @@ async function getOrInitContext(
   }
 
   if (activeCtx || contextPromise) {
-    await releaseOfflineLlmContext();
+    await releaseContextUnsafe();
   }
 
   activeKey = targetKey;
@@ -113,34 +128,50 @@ async function getOrInitContext(
   return contextPromise;
 }
 
-export async function runOfflineLlmPrompt(
+function cleanModelText(raw: string | undefined): string | null {
+  if (!raw) return null;
+  const cleaned = raw
+    .replace(/<think>[\s\S]*?<\/think>/gi, ' ')
+    .replace(/<\|[^|]+\|>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned || !/[A-Za-z0-9\u0B80-\u0BFF]/.test(cleaned)) {
+    return null;
+  }
+  return cleaned;
+}
+
+export function runOfflineLlmPrompt(
   prompt: string,
   systemPrompt: string,
   opts?: OfflineLlmRuntimeOptions
 ): Promise<string | null> {
   clearIdleTimer();
-  const target = await resolveTargetConfig(opts);
-  if (!target) return null;
+  return serializeLlmOp(async () => {
+    clearIdleTimer();
+    const target = await resolveTargetConfig(opts);
+    if (!target) return null;
 
-  const ctx = await getOrInitContext(target.modelPath, target.nCtx);
-  if (!ctx) return null;
+    const ctx = await getOrInitContext(target.modelPath, target.nCtx);
+    if (!ctx) return null;
 
-  try {
-    const result = await ctx.completion({
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: prompt },
-      ],
-      n_predict: target.nPredict,
-      temperature: 0.45,
-      stop: ['<|im_end|>', '<|endoftext|>'],
-    });
-    return result.text?.trim() || null;
-  } catch {
-    return null;
-  } finally {
-    scheduleIdleRelease(target.lowRamMode);
-  }
+    try {
+      const result = await ctx.completion({
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: prompt },
+        ],
+        n_predict: target.nPredict,
+        temperature: 0.45,
+        stop: ['<|im_end|>', '<|endoftext|>', '<|im_start|>'],
+      });
+      return cleanModelText(result.text);
+    } catch {
+      return null;
+    } finally {
+      scheduleIdleRelease(target.lowRamMode);
+    }
+  });
 }
 
 if (Platform.OS === 'android') {

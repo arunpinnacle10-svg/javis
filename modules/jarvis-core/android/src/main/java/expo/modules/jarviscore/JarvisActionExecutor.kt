@@ -156,7 +156,8 @@ object JarvisActionExecutor {
       "media" -> {
         val op = action.optString("action", "play")
         val query = action.optString("query").ifBlank { action.optString("song") }
-        val (ok, msg) = JarvisDeviceActions.controlMedia(context, op, query)
+        val platform = action.optString("platform")
+        val (ok, msg) = JarvisDeviceActions.controlMedia(context, op, query, platform)
         ActionOutcome("media($op)", ok, msg)
       }
 

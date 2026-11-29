@@ -1,3 +1,42 @@
-▁HE Y ▁JA R VI S :1.5 #0.22 @hey_jarvis
-▁OKAY ▁JA R VI S :1.5 #0.22 @okay_jarvis
-▁JA R VI S :1.0 #0.38 @jarvis
+▁HE Y ▁JA R VI S :2.4 #0.06 @hey_jarvis
+▁HE Y ▁JA R V IS :2.4 #0.06 @hey_jarvis_2
+▁HE Y ▁JA VI S :2.4 #0.06 @hey_javis
+▁HE Y ▁JA V IS :2.4 #0.06 @hey_javis_2
+▁HE Y ▁JA VI R S :2.4 #0.06 @hey_javirs
+▁HE Y ▁JA R VE S :2.3 #0.06 @hey_jarves
+▁HE Y ▁JE R VI S :2.3 #0.06 @hey_jervis
+▁HE Y ▁JE R V IS :2.3 #0.06 @hey_jervis_2
+▁HE Y ▁JA R VI CE :2.3 #0.06 @hey_jarvice
+▁HE Y ▁JA R VI SH :2.3 #0.06 @hey_jarvish
+▁HE Y ▁JO VI S :2.3 #0.06 @hey_jovis
+▁HE Y ▁CHA R VI S :2.2 #0.07 @hey_charvis
+▁HI ▁JA R VI S :2.3 #0.06 @hi_jarvis
+▁HI ▁JA VI S :2.3 #0.06 @hi_javis
+▁HI ▁JE R VI S :2.2 #0.06 @hi_jervis
+▁HE LL O ▁JA R VI S :2.2 #0.06 @hello_jarvis
+▁HE LL O ▁JA VI S :2.2 #0.06 @hello_javis
+▁OKAY ▁JA R VI S :2.3 #0.06 @okay_jarvis
+▁OKAY ▁JA VI S :2.3 #0.06 @okay_javis
+▁O K ▁JA R VI S :2.2 #0.07 @ok_jarvis
+▁ Y O ▁JA R VI S :2.2 #0.07 @yo_jarvis
+▁LI S TE N ▁JA R VI S :2.1 #0.06 @listen_jarvis
+▁P LE AS E ▁JA R VI S :2.1 #0.06 @please_jarvis
+▁EX C US E ▁ME ▁JA R VI S :2.0 #0.06 @excuse_jarvis
+▁WA KE ▁UP ▁JA R VI S :2.1 #0.06 @wake_jarvis
+▁HE Y ▁AS S IST ANT :2.2 #0.07 @hey_assistant
+▁HE Y ▁BO S S :2.2 #0.08 @hey_boss
+▁HE Y ▁BU D D Y :2.2 #0.08 @hey_buddy
+▁HE Y ▁FRIEND :2.2 #0.07 @hey_friend
+▁HE Y ▁S IR :2.2 #0.08 @hey_sir
+▁HE Y ▁B RO :2.2 #0.08 @hey_bro
+▁OKAY ▁BU D D Y :2.1 #0.08 @okay_buddy
+▁OKAY ▁BO S S :2.1 #0.08 @okay_boss
+▁JA R VI S ▁P LE AS E :2.0 #0.07 @jarvis_please
+▁JA R VI S ▁A W A KE :2.0 #0.07 @jarvis_awake
+▁ARE ▁YOU ▁THERE :2.1 #0.08 @are_you_there
+▁ARE ▁YOU ▁A W A KE :2.0 #0.08 @are_you_awake
+▁EX C US E ▁ME :2.0 #0.09 @excuse_me
+▁WA KE ▁UP :1.7 #0.15 @wake_up
+▁JA R VI S :1.7 #0.13 @jarvis
+▁JA VI S :1.7 #0.13 @javis
+▁JE R VI S :1.6 #0.14 @jervis

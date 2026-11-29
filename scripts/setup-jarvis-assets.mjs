@@ -26,6 +26,8 @@ const KWS_DIR = path.join(ASSETS_DIR, 'kws');
 const ASR_DIR = path.join(ASSETS_DIR, 'asr');
 const ASR_MULTI_DIR = path.join(ASSETS_DIR, 'asr_multi');
 const SPEAKER_DIR = path.join(ASSETS_DIR, 'speaker');
+const ENHANCE_DIR = path.join(ASSETS_DIR, 'enhance');
+const VAD_DIR = path.join(ASSETS_DIR, 'vad');
 const LIBS_DIR = path.join(JARVIS_ANDROID, 'libs');
 const JNILIBS_ARM64_DIR = path.join(JARVIS_ANDROID, 'src', 'main', 'jniLibs', 'arm64-v8a');
 const LLM_DIR = path.join(ROOT, 'assets', 'models');
@@ -43,6 +45,10 @@ const URLS = {
     'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-moonshine-tiny-en-int8.tar.bz2',
   dolphinTar:
     'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-dolphin-base-ctc-multi-lang-int8-2025-04-02.tar.bz2',
+  gtcrn:
+    'https://github.com/k2-fsa/sherpa-onnx/releases/download/speech-enhancement-models/gtcrn_simple.onnx',
+  sileroVad:
+    'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx',
 };
 
 function hasFile(filePath, minBytes = 1024) {
@@ -309,6 +315,26 @@ async function ensureDolphinModels(tmpDir) {
   }
 }
 
+async function ensureGtcrnModel() {
+  const dest = path.join(ENHANCE_DIR, 'gtcrn_simple.onnx');
+  if (hasFile(dest, 400_000)) {
+    console.log('[jarvis-setup] GTCRN denoiser already present.');
+    return;
+  }
+  fs.mkdirSync(ENHANCE_DIR, { recursive: true });
+  await downloadFile(URLS.gtcrn, dest, 'Sherpa-ONNX GTCRN Speech Enhancer');
+}
+
+async function ensureSileroVad() {
+  const dest = path.join(VAD_DIR, 'silero_vad.onnx');
+  if (hasFile(dest, 400_000)) {
+    console.log('[jarvis-setup] Silero VAD already present.');
+    return;
+  }
+  fs.mkdirSync(VAD_DIR, { recursive: true });
+  await downloadFile(URLS.sileroVad, dest, 'Silero Neural VAD');
+}
+
 async function main() {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-assets-'));
   try {
@@ -318,6 +344,13 @@ async function main() {
     await ensureKwsModels(tmpDir);
     await ensureAsrModels(tmpDir);
     await ensureDolphinModels(tmpDir);
+    // Optional neural models — graceful fallback if download fails
+    await ensureGtcrnModel().catch((e) =>
+      console.warn('[jarvis-setup] GTCRN denoiser optional model skipped:', e.message)
+    );
+    await ensureSileroVad().catch((e) =>
+      console.warn('[jarvis-setup] Silero VAD optional model skipped:', e.message)
+    );
     console.log('[jarvis-setup] All offline models & Sherpa-ONNX native assets are ready.');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

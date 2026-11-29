@@ -1,6 +1,6 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useKeepAwake } from 'expo-keep-awake';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -45,11 +45,43 @@ export default function JarvisHudScreen() {
     modelExtractPercent,
     toggleAlwaysAwake,
     triggerListenNow,
+    extendListening,
+    sleepAwake,
     sendCommand,
     clearLogs,
   } = useJarvisContext();
 
   const [input, setInput] = useState('');
+  const [stayAwakeSecs, setStayAwakeSecs] = useState(0);
+
+  useEffect(() => {
+    const deadline = status.stayAwakeUntilMs;
+    const syncRemaining = () => {
+      setStayAwakeSecs(Math.max(0, Math.ceil((deadline - Date.now()) / 1000)));
+    };
+    const initTimer = setTimeout(syncRemaining, 0);
+    if (deadline <= 0) {
+      return () => clearTimeout(initTimer);
+    }
+    const id = setInterval(() => {
+      const rem = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      setStayAwakeSecs(rem);
+      if (rem <= 0) {
+        clearInterval(id);
+      }
+    }, 1000);
+    return () => {
+      clearTimeout(initTimer);
+      clearInterval(id);
+    };
+  }, [status.stayAwakeUntilMs]);
+
+  const stayAwakeActive = stayAwakeSecs > 0;
+  const stayAwakeCountdown = useMemo(() => {
+    const mins = Math.floor(stayAwakeSecs / 60);
+    const secs = stayAwakeSecs % 60;
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }, [stayAwakeSecs]);
 
   const reversedLogs = useMemo(() => [...logs].reverse(), [logs]);
   const activeTierLabel = offlineModel.activeTier === '1.5b' ? '1.5B' : '0.5B';
@@ -144,7 +176,7 @@ export default function JarvisHudScreen() {
           <View style={styles.bannerInfo}>
             <MaterialCommunityIcons name="cpu-64-bit" size={16} color={JarvisTheme.cyan} />
             <Text style={styles.bannerInfoText}>
-              Offline Qwen2.5-{activeTierLabel} + Moonshine voice ready
+              Offline Qwen2.5-{activeTierLabel} + {config.languageMode === 'ta' ? 'Dolphin Tamil' : 'Moonshine'} voice ready
               {offlineModel.lowRamMode ? ' (4 GB RAM-safe mode)' : ''}! Optional: add a free Gemini key in AI Setup.
             </Text>
           </View>
@@ -155,6 +187,25 @@ export default function JarvisHudScreen() {
           audioLevel={audioLevel}
           onPress={() => void triggerListenNow()}
         />
+
+        {stayAwakeActive && (
+          <View style={styles.awakeTimerBanner}>
+            <View style={styles.awakeDot} />
+            <Text style={styles.awakeTimerText} numberOfLines={1}>
+              AWAKE {stayAwakeCountdown} • Say &quot;Stop listening&quot; anytime
+            </Text>
+            <Pressable
+              onPress={() => void extendListening()}
+              style={({ pressed }) => [styles.awakeActionBtn, pressed && { opacity: 0.75 }]}>
+              <Text style={styles.awakeActionText}>+10m</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => void sleepAwake()}
+              style={({ pressed }) => [styles.sleepBtn, pressed && { opacity: 0.75 }]}>
+              <Text style={styles.sleepBtnText}>Sleep</Text>
+            </Pressable>
+          </View>
+        )}
 
         <ScrollView
           horizontal
@@ -189,7 +240,7 @@ export default function JarvisHudScreen() {
           ListEmptyComponent={
             <View style={styles.emptyBox}>
               <Text style={styles.emptyText}>
-                Toggle Always Awake above and say &quot;Hey Jarvis&quot;, or try &quot;Speed test&quot;, &quot;Diagnose phone&quot;, &quot;Fix my phone&quot;, or &quot;Read news&quot;.
+                Tap the Orb or toggle Always Awake and say &quot;Hey Jarvis&quot;, &quot;Hey Buddy&quot;, or &quot;Wake up&quot;. Once awake, keep speaking freely for 10 min until you say &quot;Stop listening&quot;.
               </Text>
             </View>
           }
@@ -309,6 +360,57 @@ const styles = StyleSheet.create({
     color: JarvisTheme.textPrimary,
     fontSize: 11,
     lineHeight: 15,
+  },
+  awakeTimerBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#0B231D',
+    borderColor: JarvisTheme.green,
+    borderWidth: 1,
+    marginHorizontal: 16,
+    marginBottom: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 12,
+  },
+  awakeDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: JarvisTheme.green,
+  },
+  awakeTimerText: {
+    flex: 1,
+    color: JarvisTheme.green,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  awakeActionBtn: {
+    backgroundColor: JarvisTheme.cyanSoft,
+    borderColor: JarvisTheme.cyan,
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+  },
+  awakeActionText: {
+    color: JarvisTheme.cyan,
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  sleepBtn: {
+    backgroundColor: '#26141C',
+    borderColor: JarvisTheme.amber,
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  sleepBtnText: {
+    color: JarvisTheme.amber,
+    fontSize: 11,
+    fontWeight: '800',
   },
   chipsScroll: {
     maxHeight: 42,

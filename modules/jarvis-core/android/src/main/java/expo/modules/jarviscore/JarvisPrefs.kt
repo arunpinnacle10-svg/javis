@@ -1,5 +1,6 @@
 package expo.modules.jarviscore
 
+import android.annotation.SuppressLint
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
@@ -23,7 +24,10 @@ data class JarvisConfig(
   val offlineModelTier: String, // "auto" | "0.5b" | "1.5b"
   val voiceBiometricsEnabled: Boolean,
   val voiceMatchThreshold: Float,
-  val languageMode: String // "auto" (Both EN+TA) | "en" | "ta"
+  val languageMode: String, // "auto" (Both EN+TA) | "en" | "ta"
+  val farFieldCapture: Boolean,
+  val micSourceMode: String, // "auto" | "voice_recognition" | "mic" | "voice_communication" | "unprocessed"
+  val bluetoothMicEnabled: Boolean
 )
 
 object JarvisPrefs {
@@ -41,7 +45,9 @@ object JarvisPrefs {
       aiProvider = p.getString("aiProvider", "hybrid") ?: "hybrid",
       geminiApiKey = p.getString("geminiApiKey", "") ?: "",
       groqApiKey = p.getString("groqApiKey", "") ?: "",
-      geminiModel = p.getString("geminiModel", "gemini-2.5-flash") ?: "gemini-2.5-flash",
+      geminiModel = (p.getString("geminiModel", "gemini-3.8-flash") ?: "gemini-3.8-flash").let {
+        if (it == "gemini-2.5-flash" || it == "gemini-2.0-flash") "gemini-3.8-flash" else it
+      },
       groqModel = p.getString("groqModel", "llama-3.3-70b-versatile") ?: "llama-3.3-70b-versatile",
       wakeSensitivity = p.getFloat("wakeSensitivity", 0.25f),
       speakResponses = p.getBoolean("speakResponses", true),
@@ -54,7 +60,10 @@ object JarvisPrefs {
       offlineModelTier = p.getString("offlineModelTier", "auto") ?: "auto",
       voiceBiometricsEnabled = p.getBoolean("voiceBiometricsEnabled", false),
       voiceMatchThreshold = p.getFloat("voiceMatchThreshold", 0.52f),
-      languageMode = p.getString("languageMode", "auto") ?: "auto"
+      languageMode = p.getString("languageMode", "auto") ?: "auto",
+      farFieldCapture = p.getBoolean("farFieldCapture", true),
+      micSourceMode = p.getString("micSourceMode", "auto") ?: "auto",
+      bluetoothMicEnabled = p.getBoolean("bluetoothMicEnabled", false)
     )
   }
 
@@ -87,6 +96,13 @@ object JarvisPrefs {
         editor.putString("languageMode", it)
       }
     }
+    map["farFieldCapture"]?.let { if (it is Boolean) editor.putBoolean("farFieldCapture", it) }
+    map["micSourceMode"]?.let {
+      if (it is String && it in setOf("auto", "voice_recognition", "mic", "voice_communication", "unprocessed")) {
+        editor.putString("micSourceMode", it)
+      }
+    }
+    map["bluetoothMicEnabled"]?.let { if (it is Boolean) editor.putBoolean("bluetoothMicEnabled", it) }
     editor.apply()
     return getConfig(context)
   }
@@ -110,11 +126,77 @@ object JarvisPrefs {
     "offlineModelTier" to config.offlineModelTier,
     "voiceBiometricsEnabled" to config.voiceBiometricsEnabled,
     "voiceMatchThreshold" to config.voiceMatchThreshold.toDouble(),
-    "languageMode" to config.languageMode
+    "languageMode" to config.languageMode,
+    "farFieldCapture" to config.farFieldCapture,
+    "micSourceMode" to config.micSourceMode,
+    "bluetoothMicEnabled" to config.bluetoothMicEnabled
   )
 
+  @SuppressLint("ApplySharedPref")
   fun setAlwaysAwake(context: Context, enabled: Boolean) {
-    prefs(context).edit().putBoolean("alwaysAwake", enabled).apply()
+    prefs(context).edit().putBoolean("alwaysAwake", enabled).commit()
+  }
+
+  /**
+   * Synchronous crash-loop guards so a native crash (e.g. C++ _Exit / SIGSEGV) during startup
+   * or voice wake automatically disables auto-restart on the next launch instead of looping.
+   */
+  @SuppressLint("ApplySharedPref")
+  fun markNativeInitAttempt(context: Context) {
+    val p = prefs(context)
+    val nextStreak = p.getInt("nativeCrashStreak", 0) + 1
+    p.edit()
+      .putBoolean("nativeInitPending", true)
+      .putInt("nativeCrashStreak", nextStreak)
+      .commit()
+  }
+
+  @SuppressLint("ApplySharedPref")
+  fun clearNativeInitSuccess(context: Context) {
+    prefs(context).edit()
+      .putBoolean("nativeInitPending", false)
+      .putInt("nativeCrashStreak", 0)
+      .commit()
+  }
+
+  @SuppressLint("ApplySharedPref")
+  fun markSessionStart(context: Context) {
+    val p = prefs(context)
+    val nextStreak = p.getInt("sessionCrashStreak", 0) + 1
+    p.edit().putInt("sessionCrashStreak", nextStreak).commit()
+  }
+
+  @SuppressLint("ApplySharedPref")
+  fun clearSessionEnd(context: Context) {
+    prefs(context).edit().putInt("sessionCrashStreak", 0).commit()
+  }
+
+  fun shouldBlockAutoStart(context: Context): Boolean {
+    val p = prefs(context)
+    return p.getBoolean("nativeInitPending", false) ||
+      p.getInt("nativeCrashStreak", 0) >= 1 ||
+      p.getInt("sessionCrashStreak", 0) >= 2
+  }
+
+  @SuppressLint("ApplySharedPref")
+  fun consumeCrashRecoveryBlock(context: Context): Boolean {
+    if (!shouldBlockAutoStart(context)) return false
+    prefs(context).edit()
+      .putBoolean("alwaysAwake", false)
+      .putBoolean("nativeInitPending", false)
+      .putInt("nativeCrashStreak", 0)
+      .putInt("sessionCrashStreak", 0)
+      .commit()
+    return true
+  }
+
+  @SuppressLint("ApplySharedPref")
+  fun resetCrashGuards(context: Context) {
+    prefs(context).edit()
+      .putBoolean("nativeInitPending", false)
+      .putInt("nativeCrashStreak", 0)
+      .putInt("sessionCrashStreak", 0)
+      .commit()
   }
 
   @Synchronized
