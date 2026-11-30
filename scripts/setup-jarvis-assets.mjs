@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { createHash } from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
 import zlib from 'node:zlib';
@@ -28,6 +29,7 @@ const ASR_MULTI_DIR = path.join(ASSETS_DIR, 'asr_multi');
 const SPEAKER_DIR = path.join(ASSETS_DIR, 'speaker');
 const ENHANCE_DIR = path.join(ASSETS_DIR, 'enhance');
 const VAD_DIR = path.join(ASSETS_DIR, 'vad');
+const RNNOISE_GENERATED_DIR = path.join(JARVIS_ANDROID, 'src', 'main', 'cpp', 'rnnoise', 'generated');
 const LIBS_DIR = path.join(JARVIS_ANDROID, 'libs');
 const JNILIBS_ARM64_DIR = path.join(JARVIS_ANDROID, 'src', 'main', 'jniLibs', 'arm64-v8a');
 const LLM_DIR = path.join(ROOT, 'assets', 'models');
@@ -49,7 +51,11 @@ const URLS = {
     'https://github.com/k2-fsa/sherpa-onnx/releases/download/speech-enhancement-models/gtcrn_simple.onnx',
   sileroVad:
     'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx',
+  rnnoiseModel:
+    'https://media.xiph.org/rnnoise/models/rnnoise_data-0a8755f8e2d834eff6a54714ecc7d75f9932e845df35f8b59bc52a7cfe6e8b37.tar.gz',
 };
+
+const RNNOISE_MODEL_SHA256 = '0a8755f8e2d834eff6a54714ecc7d75f9932e845df35f8b59bc52a7cfe6e8b37';
 
 function hasFile(filePath, minBytes = 1024) {
   try {
@@ -335,6 +341,49 @@ async function ensureSileroVad() {
   await downloadFile(URLS.sileroVad, dest, 'Silero Neural VAD');
 }
 
+async function sha256File(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = createHash('sha256');
+    const stream = fs.createReadStream(filePath);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('error', reject);
+    stream.on('end', () => resolve(hash.digest('hex')));
+  });
+}
+
+async function ensureRnnoiseModel(tmpDir) {
+  const modelPath = path.join(RNNOISE_GENERATED_DIR, 'rnnoise_data.c');
+  const headerPath = path.join(RNNOISE_GENERATED_DIR, 'rnnoise_data.h');
+  if (hasFile(modelPath, 25_000_000) && hasFile(headerPath, 500)) {
+    console.log('[jarvis-setup] RNNoise model sources already present.');
+    return;
+  }
+
+  const archivePath = path.join(tmpDir, 'rnnoise-model.tar.gz');
+  const extractDir = path.join(tmpDir, 'rnnoise-model');
+  await downloadFile(URLS.rnnoiseModel, archivePath, 'RNNoise lightweight model');
+  const actualHash = await sha256File(archivePath);
+  if (actualHash !== RNNOISE_MODEL_SHA256) {
+    throw new Error(`RNNoise model checksum mismatch (${actualHash})`);
+  }
+
+  fs.mkdirSync(extractDir, { recursive: true });
+  execFileSync(
+    'tar',
+    ['-xzf', archivePath, '-C', extractDir, 'src/rnnoise_data_little.c', 'src/rnnoise_data_little.h'],
+    { stdio: 'inherit' }
+  );
+  fs.mkdirSync(RNNOISE_GENERATED_DIR, { recursive: true });
+  fs.copyFileSync(
+    path.join(extractDir, 'src', 'rnnoise_data_little.c'),
+    modelPath
+  );
+  fs.copyFileSync(
+    path.join(extractDir, 'src', 'rnnoise_data_little.h'),
+    headerPath
+  );
+}
+
 async function main() {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-assets-'));
   try {
@@ -344,6 +393,9 @@ async function main() {
     await ensureKwsModels(tmpDir);
     await ensureAsrModels(tmpDir);
     await ensureDolphinModels(tmpDir);
+    await ensureRnnoiseModel(tmpDir).catch((e) =>
+      console.warn('[jarvis-setup] RNNoise optional model skipped:', e.message)
+    );
     // Optional neural models — graceful fallback if download fails
     await ensureGtcrnModel().catch((e) =>
       console.warn('[jarvis-setup] GTCRN denoiser optional model skipped:', e.message)

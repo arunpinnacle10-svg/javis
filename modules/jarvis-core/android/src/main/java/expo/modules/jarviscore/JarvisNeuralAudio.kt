@@ -129,6 +129,7 @@ object JarvisNeuralAudio {
         val a = abs(s)
         if (a > peak) peak = a
       }
+
       val rms = sqrt(sumSq / samples.size).toFloat()
       val preGain = if (rms > 0.0005f) {
         val byRms = 0.08f / rms
@@ -147,6 +148,12 @@ object JarvisNeuralAudio {
       null
     }
   }
+
+  fun denoiseUtterance(context: Context, samples: FloatArray, engine: String): FloatArray? =
+    when (engine) {
+      "rnnoise" -> JarvisRnnoise.denoise(samples)
+      else -> denoiseUtterance(context, samples)
+    }
 
   /**
    * Feeds a streaming 80ms frame into Silero VAD with conservative rumble-filtered pre-gain
@@ -176,6 +183,13 @@ object JarvisNeuralAudio {
       vad?.reset()
     } catch (_: Throwable) {
     }
+  }
+
+  @Synchronized
+  fun releaseDenoiser() {
+    try { denoiser?.release() } catch (_: Throwable) {}
+    denoiser = null
+    denoiserChecked = false
   }
 
   @Synchronized

@@ -255,7 +255,7 @@ object JarvisVoiceBiometrics {
     )
   }
 
-  fun captureEnrollmentPcm(recorder: AudioRecord): ShortArray {
+  fun captureEnrollmentPcm(readAudio: (ShortArray) -> Int): ShortArray {
     val chunk = ShortArray(1280) // 80ms @ 16kHz
     val collected = ArrayList<Short>(SAMPLE_RATE * 5)
     val startMs = System.currentTimeMillis()
@@ -268,7 +268,7 @@ object JarvisVoiceBiometrics {
 
     var speechStartTime = 0L
     while (true) {
-      val read = recorder.read(chunk, 0, chunk.size)
+      val read = readAudio(chunk)
       if (read <= 0) continue
 
       val now = System.currentTimeMillis()
@@ -334,7 +334,7 @@ object JarvisVoiceBiometrics {
         mapOf("status" to "listening", "speakerName" to speakerName)
       )
       recorder.startRecording()
-      val pcm = captureEnrollmentPcm(recorder)
+      val pcm = captureEnrollmentPcm { chunk -> recorder.read(chunk, 0, chunk.size) }
       JarvisEventBus.emit(
         "onVoiceBiometricsEvent",
         mapOf("status" to "processing", "speakerName" to speakerName)

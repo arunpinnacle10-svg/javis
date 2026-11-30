@@ -126,7 +126,9 @@ class JarvisOfflineStt(private val context: Context) {
         leadSilenceMs = 180,
         trailSilenceMs = 240,
         farFieldMode = farFieldMode && cfg.farFieldCapture,
-        neuralDenoiser = { samples -> JarvisNeuralAudio.denoiseUtterance(context, samples) }
+        neuralDenoiser = { samples ->
+          JarvisNeuralAudio.denoiseUtterance(context, samples, cfg.voiceDenoiser)
+        }
       )
     } else pcm
     val floatSamples = FloatArray(conditioned.size) { idx -> conditioned[idx] / 32768.0f }

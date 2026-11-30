@@ -14,7 +14,9 @@ export type AiProvider = 'hybrid' | 'gemini' | 'groq' | 'offline';
 export type NewsCategory = 'general' | 'tech' | 'world' | 'business' | 'science' | 'india' | 'tamil';
 export type OfflineModelTier = 'auto' | '0.5b' | '1.5b';
 export type JarvisLanguageMode = 'auto' | 'en' | 'ta';
+export type VoiceAudioFlow = 'legacy' | 'oboe_aec3' | 'oboe_system_aec3';
 export type MicSourceMode = 'auto' | 'voice_recognition' | 'mic' | 'voice_communication' | 'unprocessed';
+export type VoiceDenoiser = 'gtcrn' | 'rnnoise';
 
 export interface JarvisConfig {
   alwaysAwake: boolean;
@@ -37,6 +39,8 @@ export interface JarvisConfig {
   voiceMatchThreshold: number;
   languageMode: JarvisLanguageMode;
   farFieldCapture: boolean;
+  audioCaptureFlow: VoiceAudioFlow;
+  voiceDenoiser: VoiceDenoiser;
   micSourceMode: MicSourceMode;
   bluetoothMicEnabled: boolean;
 }
@@ -68,6 +72,8 @@ export interface JarvisDeviceStatus {
   hasTamilTts?: boolean;
   activeMicLabel?: string;
   neuralEnhanceReady?: boolean;
+  rnnoiseReady?: boolean;
+  oboeAec3Ready?: boolean;
 }
 
 export interface JarvisStatus {
@@ -301,6 +307,8 @@ const FALLBACK_CONFIG: JarvisConfig = {
   voiceMatchThreshold: 0.52,
   languageMode: 'auto',
   farFieldCapture: true,
+  audioCaptureFlow: 'legacy',
+  voiceDenoiser: 'gtcrn',
   micSourceMode: 'auto',
   bluetoothMicEnabled: false,
 };

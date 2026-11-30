@@ -65,6 +65,7 @@ async function resolveTargetConfig(opts?: OfflineLlmRuntimeOptions): Promise<{
   modelPath: string;
   nCtx: number;
   nPredict: number;
+  nThreads: number;
   lowRamMode: boolean;
 } | null> {
   const status = await JarvisCore.getOfflineModelStatus();
@@ -82,16 +83,18 @@ async function resolveTargetConfig(opts?: OfflineLlmRuntimeOptions): Promise<{
   const lowRamMode = opts?.lowRamMode ?? status.lowRamMode;
   const nCtx = opts?.nCtx ?? (lowRamMode ? 1024 : 1536);
   const nPredict = opts?.nPredict ?? (lowRamMode ? 72 : 96);
-  return { modelPath, nCtx, nPredict, lowRamMode };
+  const nThreads = lowRamMode ? 2 : 4;
+  return { modelPath, nCtx, nPredict, nThreads, lowRamMode };
 }
 
 async function getOrInitContext(
   modelPath: string,
-  nCtx: number
+  nCtx: number,
+  nThreads: number
 ): Promise<LlamaContext | null> {
   if (Platform.OS !== 'android') return null;
 
-  const targetKey = `${modelPath}:${nCtx}`;
+  const targetKey = `${modelPath}:${nCtx}:${nThreads}`;
   if (activeCtx && activeKey === targetKey) {
     return activeCtx;
   }
@@ -111,7 +114,7 @@ async function getOrInitContext(
       const ctx = await initLlama({
         model: modelPath,
         n_ctx: nCtx,
-        n_threads: 4,
+        n_threads: nThreads,
         n_gpu_layers: 0,
         use_mlock: false,
       });
@@ -152,7 +155,7 @@ export function runOfflineLlmPrompt(
     const target = await resolveTargetConfig(opts);
     if (!target) return null;
 
-    const ctx = await getOrInitContext(target.modelPath, target.nCtx);
+    const ctx = await getOrInitContext(target.modelPath, target.nCtx, target.nThreads);
     if (!ctx) return null;
 
     try {

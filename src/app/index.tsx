@@ -177,7 +177,7 @@ export default function JarvisHudScreen() {
             <MaterialCommunityIcons name="cpu-64-bit" size={16} color={JarvisTheme.cyan} />
             <Text style={styles.bannerInfoText}>
               Offline Qwen2.5-{activeTierLabel} + {config.languageMode === 'ta' ? 'Dolphin Tamil' : 'Moonshine'} voice ready
-              {offlineModel.lowRamMode ? ' (4 GB RAM-safe mode)' : ''}! Optional: add a free Gemini key in AI Setup.
+              {offlineModel.lowRamMode ? ' (low-RAM mode)' : ''}! Optional: add a free Gemini key in AI Setup.
             </Text>
           </View>
         )}

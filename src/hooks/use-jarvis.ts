@@ -69,6 +69,8 @@ const INITIAL_CONFIG: JarvisConfig = {
   voiceMatchThreshold: 0.52,
   languageMode: 'auto',
   farFieldCapture: true,
+  audioCaptureFlow: 'legacy',
+  voiceDenoiser: 'gtcrn',
   micSourceMode: 'auto' as const,
   bluetoothMicEnabled: false,
 };

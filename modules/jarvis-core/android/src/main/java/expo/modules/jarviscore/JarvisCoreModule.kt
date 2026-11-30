@@ -112,6 +112,8 @@ class JarvisCoreModule : Module() {
         .plus("hasTamilTts" to (speaker?.hasTamilVoice() ?: false))
         .plus("activeMicLabel" to JarvisEventBus.activeMicLabel)
         .plus("neuralEnhanceReady" to (JarvisNeuralAudio.hasBundledDenoiser(context) || JarvisNeuralAudio.hasBundledVad(context)))
+        .plus("rnnoiseReady" to JarvisRnnoise.isAvailable)
+        .plus("oboeAec3Ready" to JarvisOboeAudio.isAvailable)
       val bluetoothOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         ContextCompat.checkSelfPermission(
           context,

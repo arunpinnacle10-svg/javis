@@ -9,10 +9,13 @@ An Iron Man J.A.R.V.I.S.-inspired personal AI assistant for Android (`com.jarvis
 - **Always-Awake Offline Wake Word:** Continuously listens for `"Hey Jarvis"`, `"Okay Jarvis"`, and `"Jarvis"` via a Foreground Microphone Service (`Sherpa-ONNX` Zipformer KWS), including boot auto-start (`JarvisBootReceiver`) and Digital Assistant role support (`JarvisAssistActivity`).
 - **100% Offline Speech-to-Text + Humanoid TTS (English + தமிழ்):**
   - Dual offline ASR engines: `Sherpa-ONNX` Dolphin Base CTC Multi-Lang `int8` (handles **both Tamil & English** offline) and Moonshine Tiny EN `int8` (fast English-only mode), automatically swapping in RAM cleanly.
+  - Far-field voice cleanup can switch between Sherpa-ONNX GTCRN and RNNoise for on-device A/B comparison; only one denoiser runs per utterance. RNNoise is pinned to Xiph commit `70f1d256` under its BSD-3-Clause license, and its model download is SHA-256 verified.
+  - **Selectable capture flow** in Settings: keep the existing 16 kHz `AudioRecord` path, use Google Oboe 48 kHz duplex with SpeexDSP resampling and WebRTC AEC3/noise suppression, or layer Android AEC/noise suppression before WebRTC AEC3. The Oboe modes route Jarvis replies and wake tones through Oboe so AEC3 receives their playback reference; `MediaPlayer` music and other-app audio are not in that reference. Oboe uses Android's default audio routing; legacy mic-source and Bluetooth overrides do not apply.
+  - The Oboe/AEC3 flows are experimental and have not been acoustically benchmarked on physical phones. Their estimated 40 ms AEC delay and speech quality/performance need device testing, especially at far-field distances. Third-party notices are kept in `modules/jarvis-core/android/src/main/cpp/aec3/THIRD_PARTY.md` and `modules/jarvis-core/android/src/main/cpp/speexdsp/COPYING`.
   - Dynamic bilingual TTS automatically switches between Android Tamil (`ta-IN`) and English voices + supports Tamil/Tanglish/English commands & Tamil RSS news.
 - **Voice Biometrics (Multi-User Speaker Verification):** Embedded `WeSpeaker CAM++` speaker verification (`speaker_model.onnx`). Enroll one or multiple authorized people (up to 5 voice samples per speaker) and block unrecognized speakers from executing commands.
 - **RAM-Aware Offline LLM + Free Cloud Hybrid Mode:**
-  - Bundles `Qwen2.5-0.5B-Instruct Q4_K_M` (`468.64 MB`) for fast responses on **4 GB+ RAM** phones (auto-tuned `n_ctx: 1024`, 90s idle memory unload).
+  - Bundles `Qwen2.5-0.5B-Instruct Q4_K_M` (`468.64 MB`) for offline responses on low-cost **3 GB RAM** phones and above (low-RAM profile: `n_ctx: 1024`, 2 LLM threads, up to 72 generated tokens, 90s idle memory unload).
   - Supports in-app download of `Qwen2.5-1.5B-Instruct Q4_K_M` (`~1.07 GB`) in **Settings** and automatically selects `0.5B` vs `1.5B` based on phone RAM (`ActivityManager.MemoryInfo`).
   - Optional in-app configuration for free **Google Gemini** (`gemini-2.5-flash`) or **Groq** (`llama-3.3-70b-versatile`) API keys.
 - **A-to-Z Mobile Control, Music, Diagnostics & Live News:**
@@ -59,6 +62,7 @@ npm install
   - `modules/jarvis-core/android/src/main/assets/kws/*.onnx`
   - `modules/jarvis-core/android/src/main/assets/asr/*.onnx`
   - `modules/jarvis-core/android/src/main/assets/asr_multi/*.onnx`
+  - RNNoise's optional model source archive (~56 MB download), used to build the arm64 native denoiser
 - If a download is interrupted, resume/retry anytime with:
   ```bash
   npm run setup-models
@@ -143,6 +147,7 @@ npx expo lint
 │   ├── index.ts                     # TypeScript native bindings & types
 │   └── android/src/main/
 │       ├── assets/{asr,kws,speaker}/# Voice models & Wake-word keyword tokens
+│       ├── cpp/                      # RNNoise, Oboe, WebRTC AEC3 and SpeexDSP native audio
 │       └── java/expo/modules/jarviscore/
 │           ├── JarvisForegroundService.kt  # Always-awake mic loop & wake session
 │           ├── JarvisWakeWordEngine.kt     # Sherpa-ONNX Zipformer wake-word detector

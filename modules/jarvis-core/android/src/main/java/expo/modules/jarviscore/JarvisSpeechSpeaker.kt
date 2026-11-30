@@ -1,12 +1,14 @@
 package expo.modules.jarviscore
 
 import android.content.Context
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import android.util.Log
+import java.io.File
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -36,6 +38,8 @@ class JarvisSpeechSpeaker(private val context: Context) {
   private var activeUtteranceId: String? = null
   @Volatile
   private var activeDoneLatch: CountDownLatch? = null
+  @Volatile
+  private var activeOboeFile: File? = null
 
   init {
     mainHandler.post {
@@ -61,13 +65,35 @@ class JarvisSpeechSpeaker(private val context: Context) {
           }
 
           override fun onDone(utteranceId: String?) {
-            if (utteranceId == null || utteranceId == activeUtteranceId) {
-              finishActiveUtterance()
+            val activeId = activeUtteranceId
+            if (utteranceId == null || utteranceId == activeId) {
+              val outputFile = activeOboeFile
+              if (outputFile != null && activeId != null) {
+                Thread {
+                  try {
+                    JarvisOboeAudio.playWav(
+                      outputFile,
+                      shouldContinue = { activeUtteranceId == activeId && isSpeaking }
+                    )
+                  } catch (error: Exception) {
+                    if (activeUtteranceId == activeId && isSpeaking) {
+                      Log.e(TAG, "Oboe TTS playback failed", error)
+                      JarvisEventBus.emitState("error", "TTS playback failed", error.message)
+                    }
+                  } finally {
+                    outputFile.delete()
+                    if (activeUtteranceId == activeId) finishActiveUtterance()
+                  }
+                }.start()
+              } else {
+                finishActiveUtterance()
+              }
             }
           }
 
           override fun onStop(utteranceId: String?, interrupted: Boolean) {
             if (utteranceId == null || utteranceId == activeUtteranceId) {
+              if (interrupted) JarvisOboeAudio.clearPlayback()
               finishActiveUtterance()
             }
           }
@@ -75,12 +101,16 @@ class JarvisSpeechSpeaker(private val context: Context) {
           @Deprecated("Deprecated in Java")
           override fun onError(utteranceId: String?) {
             if (utteranceId == null || utteranceId == activeUtteranceId) {
+              JarvisOboeAudio.clearPlayback()
+              Log.e(TAG, "TTS synthesis failed for utterance=$utteranceId")
               finishActiveUtterance()
             }
           }
 
           override fun onError(utteranceId: String?, errorCode: Int) {
             if (utteranceId == null || utteranceId == activeUtteranceId) {
+              JarvisOboeAudio.clearPlayback()
+              Log.e(TAG, "TTS synthesis failed for utterance=$utteranceId code=$errorCode")
               finishActiveUtterance()
             }
           }
@@ -94,6 +124,8 @@ class JarvisSpeechSpeaker(private val context: Context) {
     isAnySpeaking = false
     lastSpeakEndedAtMs = System.currentTimeMillis()
     activeUtteranceId = null
+    activeOboeFile?.delete()
+    activeOboeFile = null
     val cb = currentDoneCallback
     currentDoneCallback = null
     cb?.invoke()
@@ -217,9 +249,13 @@ class JarvisSpeechSpeaker(private val context: Context) {
     val useTamilVoice = containsTamilScript(clean) ||
       (cfg.languageMode == "ta" && !clean.any { it in 'A'..'Z' || it in 'a'..'z' })
     val id = UUID.randomUUID().toString()
+    val useOboeOutput = cfg.audioCaptureFlow != "legacy" && JarvisOboeAudio.isRunning
+    val outputFile = if (useOboeOutput) File(context.cacheDir, "jarvis-tts-$id.wav") else null
+    outputFile?.delete()
     val doneLatch = CountDownLatch(1)
     activeUtteranceId = id
     activeDoneLatch = doneLatch
+    activeOboeFile = outputFile
     currentDoneCallback = { doneLatch.countDown() }
     isSpeaking = true
     isAnySpeaking = true
@@ -234,11 +270,28 @@ class JarvisSpeechSpeaker(private val context: Context) {
         applyBestVoice(cfg.voiceName, forTamil = useTamilVoice)
         engine.setSpeechRate(cfg.speechRate)
         engine.setPitch(cfg.speechPitch)
-        val res = engine.speak(clean.take(3800), TextToSpeech.QUEUE_FLUSH, null, id)
+        if (cfg.audioCaptureFlow != "legacy" && JarvisEventBus.isServiceRunning && !JarvisOboeAudio.isRunning) {
+          Log.e(TAG, "Selected Oboe audio flow is not running; refusing to play the reply through an unreferenced path.")
+          JarvisEventBus.emitState("error", "Oboe playback unavailable", "The selected Oboe capture flow is not active")
+          finishActiveUtterance()
+          return@post
+        }
+        val text = clean.take(3800)
+        val res = if (outputFile != null) {
+          engine.synthesizeToFile(text, Bundle(), outputFile, id)
+        } else {
+          engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
+        }
         if (res != TextToSpeech.SUCCESS) {
+          outputFile?.delete()
+          activeOboeFile = null
+          Log.e(TAG, "TTS request failed with status=$res")
           finishActiveUtterance()
         }
-      } catch (_: Throwable) {
+      } catch (error: Throwable) {
+        Log.e(TAG, "Unable to start TTS utterance", error)
+        outputFile?.delete()
+        activeOboeFile = null
         finishActiveUtterance()
       }
     }
@@ -266,6 +319,7 @@ class JarvisSpeechSpeaker(private val context: Context) {
     lastSpeakEndedAtMs = System.currentTimeMillis()
     activeDoneLatch?.countDown()
     activeDoneLatch = null
+    JarvisOboeAudio.clearPlayback()
     mainHandler.post {
       try {
         tts?.stop()

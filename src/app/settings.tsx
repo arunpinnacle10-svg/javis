@@ -23,6 +23,8 @@ import {
   JarvisLanguageMode,
   MicSourceMode,
   OfflineModelTier,
+  VoiceDenoiser,
+  VoiceAudioFlow,
 } from '../../modules/jarvis-core';
 
 const LANGUAGE_MODES: { key: JarvisLanguageMode; label: string }[] = [
@@ -43,6 +45,29 @@ const MIC_SOURCE_MODES: { key: MicSourceMode; label: string }[] = [
   { key: 'mic', label: 'Raw Mic' },
   { key: 'voice_communication', label: 'VoIP' },
   { key: 'unprocessed', label: 'Unprocessed' },
+];
+
+const VOICE_DENOISERS: { key: VoiceDenoiser; label: string }[] = [
+  { key: 'gtcrn', label: 'GTCRN' },
+  { key: 'rnnoise', label: 'RNNoise' },
+];
+
+const AUDIO_CAPTURE_FLOWS: { key: VoiceAudioFlow; label: string; description: string }[] = [
+  {
+    key: 'legacy',
+    label: 'Legacy AudioRecord',
+    description: 'Existing 16 kHz Android capture and hardware audio effects.',
+  },
+  {
+    key: 'oboe_aec3',
+    label: 'Google Oboe + AEC3/NS',
+    description: '48 kHz Oboe duplex audio, Speex resampling, WebRTC AEC3 and WebRTC noise suppression.',
+  },
+  {
+    key: 'oboe_system_aec3',
+    label: 'Google Oboe + System AEC/NS',
+    description: 'Android AEC/NS followed by WebRTC AEC3 for residual echo; intended for speakerphone playback.',
+  },
 ];
 
 const PROVIDERS: { key: AiProvider; label: string; sub: string }[] = [
@@ -114,6 +139,8 @@ export default function AiSettingsScreen() {
       voiceMatchThreshold: form.voiceMatchThreshold,
       languageMode: form.languageMode,
       farFieldCapture: form.farFieldCapture,
+      audioCaptureFlow: form.audioCaptureFlow,
+      voiceDenoiser: form.voiceDenoiser,
       micSourceMode: form.micSourceMode,
       bluetoothMicEnabled: form.bluetoothMicEnabled,
     });
@@ -171,7 +198,7 @@ export default function AiSettingsScreen() {
     if (tier === '1.5b' && offlineModel.lowRamMode) {
       Alert.alert(
         'Low-RAM Phone Warning',
-        `Your phone reports ${(offlineModel.totalRamMb / 1024).toFixed(1)} GB RAM. Qwen2.5-1.5B uses ~1.4+ GB RAM and may run slowly or close in background. Auto (0.5B) is safer on 4 GB devices.`,
+        `Your phone reports ${(offlineModel.totalRamMb / 1024).toFixed(1)} GB RAM. Qwen2.5-1.5B uses ~1.4+ GB RAM and may run slowly or close in background. Auto (0.5B) is safer on phones with 5 GB RAM or less.`,
         [
           { text: 'Keep Auto (0.5B)', style: 'cancel' },
           {
@@ -254,7 +281,7 @@ export default function AiSettingsScreen() {
           <Text style={styles.guideBody}>
             • Phone Memory:{' '}
             {offlineModel.totalRamMb > 0
-              ? `${(offlineModel.totalRamMb / 1024).toFixed(1)} GB RAM (${offlineModel.availRamMb} MB free) • Recommends Qwen2.5-${offlineModel.recommendedTier.toUpperCase()}${offlineModel.lowRamMode ? ' (4 GB Safe Guard)' : ''}`
+              ? `${(offlineModel.totalRamMb / 1024).toFixed(1)} GB RAM (${offlineModel.availRamMb} MB free) • Recommends Qwen2.5-${offlineModel.recommendedTier.toUpperCase()}${offlineModel.lowRamMode ? ' (low-RAM profile)' : ''}`
               : 'Install APK to detect phone RAM'}
           </Text>
           <Text style={styles.guideBody}>
@@ -622,6 +649,36 @@ export default function AiSettingsScreen() {
 
         <Text style={styles.sectionLabel}>MICROPHONE &amp; FAR-FIELD CAPTURE</Text>
         <View style={styles.card}>
+          <Text style={styles.fieldLabel}>Audio Capture Flow</Text>
+          <Text style={styles.toggleDesc}>
+            Experimental Oboe modes route Jarvis replies and wake tones through app-owned PCM playback for the AEC3 render reference. MediaPlayer music is not included in that reference. Oboe uses the Android default audio route; legacy mic-source and Bluetooth overrides do not apply.
+          </Text>
+          <View style={styles.sensBtns}>
+            {AUDIO_CAPTURE_FLOWS.map((flow) => {
+              const active = form.audioCaptureFlow === flow.key;
+              return (
+                <Pressable
+                  key={flow.key}
+                  onPress={() => {
+                    patchField('audioCaptureFlow', flow.key);
+                    void updateSettings({ audioCaptureFlow: flow.key });
+                  }}
+                  style={[styles.sensChip, active && styles.sensChipActive]}>
+                  <Text style={[styles.sensChipText, active && { color: JarvisTheme.cyan }]}>
+                    {flow.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+          <Text style={styles.toggleDesc}>
+            {AUDIO_CAPTURE_FLOWS.find((flow) => flow.key === form.audioCaptureFlow)?.description}
+          </Text>
+          {form.audioCaptureFlow !== 'legacy' && (
+            <Text style={[styles.fieldLabel, { color: status.device.oboeAec3Ready ? JarvisTheme.cyan : JarvisTheme.amber }]}>
+              Oboe/AEC3 native pipeline {status.device.oboeAec3Ready ? 'built' : 'unavailable; selection will report an error'}
+            </Text>
+          )}
           <SettingToggle
             label="Far-Field Capture Mode"
             desc="Boosts voices from 2–5 m away using multi-stage DSP + neural enhancement"
@@ -631,6 +688,33 @@ export default function AiSettingsScreen() {
               void updateSettings({ farFieldCapture: v });
             }}
           />
+          <Text style={styles.fieldLabel}>Voice Denoiser (A/B test)</Text>
+          <Text style={styles.toggleDesc}>
+            Select one engine at a time. RNNoise is experimental and may use more CPU.
+          </Text>
+          <View style={styles.sensBtns}>
+            {VOICE_DENOISERS.map((denoiser) => {
+              const active = form.voiceDenoiser === denoiser.key;
+              return (
+                <Pressable
+                  key={denoiser.key}
+                  onPress={() => {
+                    patchField('voiceDenoiser', denoiser.key);
+                    void updateSettings({ voiceDenoiser: denoiser.key });
+                  }}
+                  style={[styles.sensChip, active && styles.sensChipActive]}>
+                  <Text style={[styles.sensChipText, active && { color: JarvisTheme.cyan }]}>
+                    {denoiser.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+          {form.voiceDenoiser === 'rnnoise' && (
+            <Text style={[styles.fieldLabel, { color: status.device.rnnoiseReady ? JarvisTheme.cyan : JarvisTheme.amber }]}>
+              RNNoise {status.device.rnnoiseReady ? 'ready' : 'not built; spectral fallback is active'}
+            </Text>
+          )}
           <SettingToggle
             label="Use Bluetooth Microphone"
             desc="Routes to BT headset when available (requires Bluetooth Connect permission)"

@@ -34,6 +34,51 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class JarvisForegroundService : Service() {
+  private interface PcmRecorder {
+    val isRecording: Boolean
+    fun read(buffer: ShortArray, offset: Int, length: Int): Int
+    fun drainStaleAudio()
+    fun release()
+  }
+
+  private class PlatformPcmRecorder(private val recorder: AudioRecord) : PcmRecorder {
+    override val isRecording: Boolean
+      get() = recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING
+
+    override fun read(buffer: ShortArray, offset: Int, length: Int): Int =
+      recorder.read(buffer, offset, length)
+
+    override fun drainStaleAudio() {
+      val buffer = ShortArray(FRAME_SIZE)
+      repeat(25) {
+        val count = recorder.read(buffer, 0, buffer.size, AudioRecord.READ_NON_BLOCKING)
+        if (count <= 0) return
+      }
+    }
+
+    override fun release() {
+      try { recorder.stop() } catch (_: Throwable) {}
+      try { recorder.release() } catch (_: Throwable) {}
+    }
+  }
+
+  private class OboePcmRecorder : PcmRecorder {
+    override val isRecording: Boolean
+      get() = JarvisOboeAudio.isRunning
+
+    override fun read(buffer: ShortArray, offset: Int, length: Int): Int {
+      if (offset == 0 && length == buffer.size) return JarvisOboeAudio.readPcm16(buffer)
+      val temp = ShortArray(length)
+      val count = JarvisOboeAudio.readPcm16(temp)
+      if (count > 0) System.arraycopy(temp, 0, buffer, offset, count)
+      return count
+    }
+
+    override fun drainStaleAudio() = Unit
+
+    override fun release() = JarvisOboeAudio.stop()
+  }
+
   companion object {
     private const val TAG = "JarvisSvc"
     private const val CHANNEL_ID = "jarvis_always_awake"
@@ -152,6 +197,7 @@ class JarvisForegroundService : Service() {
   @Volatile private var reloadWakeRequested = false
   @Volatile private var stayAwakeUntilMs = 0L
   @Volatile private var bluetoothScoStarted = false
+  private var previousAudioMode: Int? = null
 
   override fun onCreate() {
     super.onCreate()
@@ -264,27 +310,39 @@ class JarvisForegroundService : Service() {
     }
   }
 
-  private fun attachHardwareEffects(audioSessionId: Int, cfg: JarvisConfig) {
+  private fun attachHardwareEffects(
+    audioSessionId: Int,
+    cfg: JarvisConfig,
+    enableAgc: Boolean = true,
+    enableNs: Boolean = true,
+    enableAec: Boolean = true,
+    respectUnprocessedMode: Boolean = true
+  ) {
     releaseHardwareEffects()
-    // Bypass vendor effects only in explicit "unprocessed" mode so raw mic audio reaches our DSP cleanly
-    if (cfg.micSourceMode == "unprocessed") return
-    try {
-      if (AutomaticGainControl.isAvailable()) {
-        hardwareAgc = AutomaticGainControl.create(audioSessionId)?.apply { enabled = true }
+    if (respectUnprocessedMode && cfg.micSourceMode == "unprocessed") return
+    if (enableAgc) {
+      try {
+        if (AutomaticGainControl.isAvailable()) {
+          hardwareAgc = AutomaticGainControl.create(audioSessionId)?.apply { enabled = true }
+        }
+      } catch (_: Throwable) {
       }
-    } catch (_: Throwable) {
     }
-    try {
-      if (NoiseSuppressor.isAvailable()) {
-        hardwareNs = NoiseSuppressor.create(audioSessionId)?.apply { enabled = true }
+    if (enableNs) {
+      try {
+        if (NoiseSuppressor.isAvailable()) {
+          hardwareNs = NoiseSuppressor.create(audioSessionId)?.apply { enabled = true }
+        }
+      } catch (_: Throwable) {
       }
-    } catch (_: Throwable) {
     }
-    try {
-      if (AcousticEchoCanceler.isAvailable()) {
-        hardwareAec = AcousticEchoCanceler.create(audioSessionId)?.apply { enabled = true }
+    if (enableAec) {
+      try {
+        if (AcousticEchoCanceler.isAvailable()) {
+          hardwareAec = AcousticEchoCanceler.create(audioSessionId)?.apply { enabled = true }
+        }
+      } catch (_: Throwable) {
       }
-    } catch (_: Throwable) {
     }
   }
 
@@ -394,8 +452,10 @@ class JarvisForegroundService : Service() {
   }
 
   @SuppressLint("MissingPermission")
-  private fun createAndStartRecorder(cfg: JarvisConfig = JarvisPrefs.getConfig(this)): AudioRecord? {
+  private fun createAndStartRecorder(cfg: JarvisConfig = JarvisPrefs.getConfig(this)): PcmRecorder? {
     releaseBluetoothSco()
+    if (cfg.audioCaptureFlow != "legacy") return createAndStartOboeRecorder(cfg)
+
     val minBuf = AudioRecord.getMinBufferSize(
       SAMPLE_RATE,
       AudioFormat.CHANNEL_IN_MONO,
@@ -423,7 +483,7 @@ class JarvisForegroundService : Service() {
             }
             JarvisEventBus.activeMicLabel = activeLabel
             Log.i(TAG, "AudioRecord started ($activeLabel)")
-            return rec
+            return PlatformPcmRecorder(rec)
           }
         } catch (_: Throwable) {
         }
@@ -439,28 +499,69 @@ class JarvisForegroundService : Service() {
     return null
   }
 
-  private fun releaseRecorderQuietly(rec: AudioRecord?) {
+  private fun createAndStartOboeRecorder(cfg: JarvisConfig): PcmRecorder? {
+    val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    previousAudioMode = audioManager.mode
+    val systemEffects = cfg.audioCaptureFlow == "oboe_system_aec3"
+    audioManager.mode = if (systemEffects) AudioManager.MODE_IN_COMMUNICATION else AudioManager.MODE_NORMAL
+
+    val sessionId = JarvisOboeAudio.prepare(cfg.audioCaptureFlow)
+    if (sessionId < 0) {
+      Log.e(TAG, "Oboe/AEC3 prepare failed (result=$sessionId)")
+      restoreAudioMode()
+      return null
+    }
+    if (systemEffects && sessionId > 0) {
+      attachHardwareEffects(
+        audioSessionId = sessionId,
+        cfg = cfg,
+        enableAgc = false,
+        enableNs = true,
+        enableAec = true,
+        respectUnprocessedMode = false
+      )
+    } else {
+      releaseHardwareEffects()
+    }
+
+    if (!JarvisOboeAudio.start()) {
+      Log.e(TAG, "Oboe/AEC3 failed to start")
+      releaseHardwareEffects()
+      JarvisOboeAudio.stop()
+      restoreAudioMode()
+      return null
+    }
+
+    val effectsLabel = when {
+      !systemEffects -> "WebRTC AEC3 + NS"
+      hardwareAec != null && hardwareNs != null -> "System AEC/NS + WebRTC AEC3"
+      else -> "WebRTC AEC3 (system effects unavailable)"
+    }
+    JarvisEventBus.activeMicLabel = "Google Oboe 48 kHz • $effectsLabel"
+    Log.i(TAG, "Oboe capture started ($effectsLabel)")
+    return OboePcmRecorder()
+  }
+
+  private fun restoreAudioMode() {
+    val previous = previousAudioMode ?: return
+    try {
+      (getSystemService(Context.AUDIO_SERVICE) as AudioManager).mode = previous
+    } catch (error: Throwable) {
+      Log.w(TAG, "Failed to restore audio mode", error)
+    }
+    previousAudioMode = null
+  }
+
+  private fun releaseRecorderQuietly(rec: PcmRecorder?) {
     releaseHardwareEffects()
     releaseBluetoothSco()
     JarvisEventBus.activeMicLabel = ""
     if (rec == null) return
-    try { rec.stop() } catch (_: Throwable) {}
     try { rec.release() } catch (_: Throwable) {}
+    restoreAudioMode()
   }
 
-  private fun drainStaleAudio(rec: AudioRecord) {
-    val drainBuf = ShortArray(FRAME_SIZE)
-    var drainedChunks = 0
-    while (drainedChunks < 25) {
-      val n = try {
-        rec.read(drainBuf, 0, drainBuf.size, AudioRecord.READ_NON_BLOCKING)
-      } catch (_: Throwable) {
-        break
-      }
-      if (n <= 0) break
-      drainedChunks++
-    }
-  }
+  private fun drainStaleAudio(rec: PcmRecorder) = rec.drainStaleAudio()
 
   private fun snapshotChunks(ring: ArrayDeque<ShortArray>): ShortArray {
     if (ring.isEmpty()) return ShortArray(0)
@@ -490,11 +591,15 @@ class JarvisForegroundService : Service() {
       return
     }
 
-    var recorder = createAndStartRecorder(cfg)
+    var recorder: PcmRecorder? = createAndStartRecorder(cfg)
     if (recorder == null) {
       JarvisPrefs.setAlwaysAwake(this, false)
       JarvisPrefs.clearNativeInitSuccess(this)
-      JarvisEventBus.emitState("error", "Microphone hardware unavailable", "AudioRecord init failed")
+      JarvisEventBus.emitState(
+        "error",
+        "Microphone hardware unavailable",
+        if (cfg.audioCaptureFlow == "legacy") "AudioRecord init failed" else "Oboe/AEC3 initialization failed"
+      )
       shutdownService()
       return
     }
@@ -562,7 +667,7 @@ class JarvisForegroundService : Service() {
         if (currentCfg.languageMode != "ta" || !ramProfile.lowRamDevice || currentCfg.aiProvider == "offline") {
           offlineStt?.ensureInitialized()
         }
-        if (currentCfg.farFieldCapture) {
+        if (currentCfg.farFieldCapture && currentCfg.voiceDenoiser == "gtcrn") {
           JarvisNeuralAudio.ensureDenoiser(this)
         }
         if (!JarvisOfflineLlmBridge.isModelReadyOnDisk(this)) {
@@ -590,9 +695,17 @@ class JarvisForegroundService : Service() {
           activeVadHook = if (neuralVad != null) {
             { slice, nf -> JarvisNeuralAudio.detectStreamingSpeech(neuralVad, slice, nf) }
           } else null
+          if (prevCfg.voiceDenoiser != newCfg.voiceDenoiser) {
+            if (newCfg.voiceDenoiser == "rnnoise") {
+              JarvisNeuralAudio.releaseDenoiser()
+            } else if (newCfg.farFieldCapture) {
+              Thread { JarvisNeuralAudio.ensureDenoiser(this) }.start()
+            }
+          }
           if (prevCfg.micSourceMode != newCfg.micSourceMode ||
             prevCfg.bluetoothMicEnabled != newCfg.bluetoothMicEnabled ||
-            prevCfg.farFieldCapture != newCfg.farFieldCapture
+            prevCfg.farFieldCapture != newCfg.farFieldCapture ||
+            prevCfg.audioCaptureFlow != newCfg.audioCaptureFlow
           ) {
             releaseRecorderQuietly(recorder)
             recorder = createAndStartRecorder(newCfg)
@@ -613,7 +726,9 @@ class JarvisForegroundService : Service() {
           updateNotification("Enrolling voice: ${enrollReq.speakerName}...")
           val activeRec = recorder
           if (activeRec != null) {
-            val pcm = JarvisVoiceBiometrics.captureEnrollmentPcm(activeRec)
+            val pcm = JarvisVoiceBiometrics.captureEnrollmentPcm { buffer ->
+              activeRec.read(buffer, 0, buffer.size)
+            }
             JarvisEventBus.emit(
               "onVoiceBiometricsEvent",
               mapOf("status" to "processing", "speakerName" to enrollReq.speakerName)
@@ -653,10 +768,10 @@ class JarvisForegroundService : Service() {
         }
 
         val read = activeRec.read(shortBuf, 0, shortBuf.size)
-        if (read <= 0 || activeRec.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+        if (read <= 0 || !activeRec.isRecording) {
           consecutiveReadErrors++
-          if (read < 0 || consecutiveReadErrors >= 20 || activeRec.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
-            Log.w(TAG, "AudioRecord interrupted (read=$read); attempting recovery")
+          if (read < 0 || consecutiveReadErrors >= 20 || !activeRec.isRecording) {
+            Log.w(TAG, "Audio capture interrupted (read=$read); attempting recovery")
             releaseRecorderQuietly(recorder)
             recorder = null
             Thread.sleep(300)
@@ -1000,7 +1115,7 @@ class JarvisForegroundService : Service() {
   }
 
   private fun handleWakeSession(
-    recorder: AudioRecord,
+    recorder: PcmRecorder,
     keyword: String,
     conditioner: JarvisAudioDsp.StreamingConditioner,
     preCapturedCommand: String? = null,
@@ -1118,7 +1233,19 @@ class JarvisForegroundService : Service() {
       )
 
       val conditionedSttPcm = if (capturedPcm.isNotEmpty()) {
-        JarvisAudioDsp.preparePcmForStt(capturedPcm, leadSilenceMs = 180, trailSilenceMs = 240, farFieldMode = cfg.farFieldCapture)
+        JarvisAudioDsp.preparePcmForStt(
+          capturedPcm,
+          leadSilenceMs = 180,
+          trailSilenceMs = 240,
+          farFieldMode = cfg.farFieldCapture,
+          neuralDenoiser = if (cfg.farFieldCapture) {
+            { samples ->
+              JarvisNeuralAudio.denoiseUtterance(this, samples, cfg.voiceDenoiser)
+            }
+          } else {
+            null
+          }
+        )
       } else {
         ShortArray(0)
       }
@@ -1332,7 +1459,7 @@ class JarvisForegroundService : Service() {
   }
 
   private fun recordCommandWithVad(
-    recorder: AudioRecord,
+    recorder: PcmRecorder,
     conditioner: JarvisAudioDsp.StreamingConditioner,
     cfg: JarvisConfig = JarvisPrefs.getConfig(this),
     initialPcm: ShortArray? = null,
@@ -1422,6 +1549,15 @@ class JarvisForegroundService : Service() {
   }
 
   private fun playWakeBeep() {
+    if (JarvisOboeAudio.isRunning) {
+      try {
+        JarvisOboeAudio.playWakeBeep()
+      } catch (error: Exception) {
+        Log.e(TAG, "Oboe wake tone playback failed", error)
+        JarvisEventBus.emitState("error", "Wake tone playback failed", error.message)
+      }
+      return
+    }
     try {
       val tg = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 35)
       tg.startTone(ToneGenerator.TONE_PROP_ACK, 55)

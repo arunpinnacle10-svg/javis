@@ -26,6 +26,8 @@ data class JarvisConfig(
   val voiceMatchThreshold: Float,
   val languageMode: String, // "auto" (Both EN+TA) | "en" | "ta"
   val farFieldCapture: Boolean,
+  val audioCaptureFlow: String, // "legacy" | "oboe_aec3" | "oboe_system_aec3"
+  val voiceDenoiser: String, // "gtcrn" | "rnnoise"
   val micSourceMode: String, // "auto" | "voice_recognition" | "mic" | "voice_communication" | "unprocessed"
   val bluetoothMicEnabled: Boolean
 )
@@ -62,6 +64,10 @@ object JarvisPrefs {
       voiceMatchThreshold = p.getFloat("voiceMatchThreshold", 0.52f),
       languageMode = p.getString("languageMode", "auto") ?: "auto",
       farFieldCapture = p.getBoolean("farFieldCapture", true),
+      audioCaptureFlow = p.getString("audioCaptureFlow", "legacy")
+        ?.takeIf { it in setOf("legacy", "oboe_aec3", "oboe_system_aec3") } ?: "legacy",
+      voiceDenoiser = p.getString("voiceDenoiser", "gtcrn")
+        ?.takeIf { it == "gtcrn" || it == "rnnoise" } ?: "gtcrn",
       micSourceMode = p.getString("micSourceMode", "auto") ?: "auto",
       bluetoothMicEnabled = p.getBoolean("bluetoothMicEnabled", false)
     )
@@ -97,6 +103,16 @@ object JarvisPrefs {
       }
     }
     map["farFieldCapture"]?.let { if (it is Boolean) editor.putBoolean("farFieldCapture", it) }
+    map["audioCaptureFlow"]?.let {
+      if (it is String && it in setOf("legacy", "oboe_aec3", "oboe_system_aec3")) {
+        editor.putString("audioCaptureFlow", it)
+      }
+    }
+    map["voiceDenoiser"]?.let {
+      if (it is String && it in setOf("gtcrn", "rnnoise")) {
+        editor.putString("voiceDenoiser", it)
+      }
+    }
     map["micSourceMode"]?.let {
       if (it is String && it in setOf("auto", "voice_recognition", "mic", "voice_communication", "unprocessed")) {
         editor.putString("micSourceMode", it)
@@ -128,6 +144,8 @@ object JarvisPrefs {
     "voiceMatchThreshold" to config.voiceMatchThreshold.toDouble(),
     "languageMode" to config.languageMode,
     "farFieldCapture" to config.farFieldCapture,
+    "audioCaptureFlow" to config.audioCaptureFlow,
+    "voiceDenoiser" to config.voiceDenoiser,
     "micSourceMode" to config.micSourceMode,
     "bluetoothMicEnabled" to config.bluetoothMicEnabled
   )

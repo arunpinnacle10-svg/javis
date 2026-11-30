@@ -51,6 +51,8 @@ modules/**/android/.cxx/
 # downloaded offline AI models & native runtime binaries (restored via `npm install` / `npm run setup-models`)
 assets/models/*.gguf
 modules/jarvis-core/android/src/main/assets/**/*.onnx
+modules/jarvis-core/android/src/main/cpp/rnnoise/generated/rnnoise_data.c
+modules/jarvis-core/android/src/main/cpp/rnnoise/generated/rnnoise_data.h
 modules/jarvis-core/android/libs/*.jar
 modules/jarvis-core/android/src/main/jniLibs/
 
