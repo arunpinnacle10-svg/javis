@@ -26,6 +26,7 @@ const ASSETS_DIR = path.join(JARVIS_ANDROID, 'src', 'main', 'assets');
 const KWS_DIR = path.join(ASSETS_DIR, 'kws');
 const ASR_DIR = path.join(ASSETS_DIR, 'asr');
 const ASR_MULTI_DIR = path.join(ASSETS_DIR, 'asr_multi');
+const WHISPER_DIR = path.join(ASSETS_DIR, 'whisper');
 const SPEAKER_DIR = path.join(ASSETS_DIR, 'speaker');
 const ENHANCE_DIR = path.join(ASSETS_DIR, 'enhance');
 const VAD_DIR = path.join(ASSETS_DIR, 'vad');
@@ -47,6 +48,8 @@ const URLS = {
     'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-moonshine-tiny-en-int8.tar.bz2',
   dolphinTar:
     'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-dolphin-base-ctc-multi-lang-int8-2025-04-02.tar.bz2',
+  whisperTar:
+    'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-base.en.tar.bz2',
   gtcrn:
     'https://github.com/k2-fsa/sherpa-onnx/releases/download/speech-enhancement-models/gtcrn_simple.onnx',
   sileroVad:
@@ -321,6 +324,34 @@ async function ensureDolphinModels(tmpDir) {
   }
 }
 
+async function ensureWhisperModels(tmpDir) {
+  const needed = ['encoder.int8.onnx', 'decoder.int8.onnx', 'tokens.txt'];
+  if (needed.every((n) => hasFile(path.join(WHISPER_DIR, n), 1024))) {
+    console.log('[jarvis-setup] Whisper (base.en int8) STT models already present.');
+    return;
+  }
+
+  const tarPath = path.join(tmpDir, 'whisper.tar.bz2');
+  const extDir = path.join(tmpDir, 'whisper');
+  fs.mkdirSync(extDir, { recursive: true });
+  await downloadFile(URLS.whisperTar, tarPath, 'Sherpa-ONNX Whisper base.en int8 STT');
+  console.log('[jarvis-setup] Extracting Whisper base.en STT model...');
+  execFileSync('tar', ['-xjf', tarPath, '-C', extDir], { stdio: 'inherit' });
+
+  const files = findFilesRecursive(extDir);
+  fs.mkdirSync(WHISPER_DIR, { recursive: true });
+  const copyFirst = (regex, outName) => {
+    const hit = files.find((f) => regex.test(path.basename(f)));
+    if (!hit) throw new Error(`Missing ${outName} in extracted Whisper archive`);
+    fs.copyFileSync(hit, path.join(WHISPER_DIR, outName));
+  };
+  copyFirst(/encoder\.int8\.onnx$/, 'encoder.int8.onnx');
+  copyFirst(/decoder\.int8\.onnx$/, 'decoder.int8.onnx');
+  if (!hasFile(path.join(WHISPER_DIR, 'tokens.txt'), 100)) {
+    copyFirst(/tokens\.txt$/, 'tokens.txt');
+  }
+}
+
 async function ensureGtcrnModel() {
   const dest = path.join(ENHANCE_DIR, 'gtcrn_simple.onnx');
   if (hasFile(dest, 400_000)) {
@@ -393,6 +424,9 @@ async function main() {
     await ensureKwsModels(tmpDir);
     await ensureAsrModels(tmpDir);
     await ensureDolphinModels(tmpDir);
+    await ensureWhisperModels(tmpDir).catch((e) =>
+      console.warn('[jarvis-setup] Whisper optional model skipped (will fall back to Moonshine):', e.message)
+    );
     await ensureRnnoiseModel(tmpDir).catch((e) =>
       console.warn('[jarvis-setup] RNNoise optional model skipped:', e.message)
     );

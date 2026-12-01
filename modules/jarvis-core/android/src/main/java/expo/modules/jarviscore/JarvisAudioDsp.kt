@@ -190,8 +190,18 @@ object JarvisAudioDsp {
         }
       }
 
-      val maxGain = if (farFieldMode) 20.0f else 10.0f
-      val desiredTargetRms = if (farFieldMode) 0.165f else 0.14f
+      // Close/loud speech must not be run through the far-field 20x AGC: it would be crushed.
+      val nearFieldDetected = rawPeak >= 18000 || frameRms >= 0.07f
+      val maxGain = when {
+        nearFieldDetected -> 3.0f
+        farFieldMode -> 20.0f
+        else -> 10.0f
+      }
+      val desiredTargetRms = when {
+        nearFieldDetected -> 0.10f
+        farFieldMode -> 0.165f
+        else -> 0.14f
+      }
       val peakSafeCap = if (hpPeak > 0.001f) (0.76f / hpPeak) else maxGain
       val speechActiveForGain = isVoicedSpeech || hangoverFrames > 0
 
@@ -206,7 +216,7 @@ object JarvisAudioDsp {
       var pPrev = presPrev
       for (i in 0 until count) {
         val hpVal = outFloat[i]
-        val crisp = if (farFieldMode) {
+        val crisp = if (farFieldMode && !nearFieldDetected) {
           val shelf = 1.14f * (hpVal - 0.24f * pPrev)
           pPrev = hpVal
           shelf
@@ -216,7 +226,11 @@ object JarvisAudioDsp {
         }
 
         val scaled = crisp * smoothGain
-        val limited = softLimit(scaled, knee = 0.74f, headroom = 0.22f)
+        val limited = if (nearFieldDetected) {
+          scaled.coerceIn(-0.97f, 0.97f)
+        } else {
+          softLimit(scaled, knee = 0.74f, headroom = 0.22f)
+        }
         outFloat[i] = limited
         if (outConditionedPcm != null) {
           outConditionedPcm[i] = (limited * 32767.0f).toInt()
@@ -241,12 +255,34 @@ object JarvisAudioDsp {
   }
 
   /**
+   * Classifies an utterance as close/near-field (loud, high-SNR) vs far-field so the DSP can
+   * avoid over-processing loud, already-clean speech. Near-field speech run through the far-field
+   * AGC + pre-emphasis + denoiser + hard limiter becomes crushed and garbled for STT.
+   */
+  private fun isNearFieldPcm(pcm: ShortArray): Boolean {
+    if (pcm.isEmpty()) return false
+    var peak = 0
+    var sumSq = 0.0
+    for (s in pcm) {
+      val v = s.toInt()
+      val a = if (v < 0) -v else v
+      if (a > peak) peak = a
+      sumSq += (v * v).toDouble()
+    }
+    val rms = sqrt(sumSq / pcm.size) / 32768.0
+    return peak >= 18000 || rms >= 0.07
+  }
+
+  /**
    * Conditions captured PCM utterance for offline/cloud STT & speaker verification:
    * 1) 2nd-order 100 Hz Butterworth high-pass filter
    * 2) Neural speech denoiser (if bundled) OR 512-pt STFT Wiener spectral denoiser
    * 3) Dynamic 20ms noise-gated syllable compressor/leveler (lifts quiet/trailing far-field words up to 22x)
    * 4) Gentle consonant presence lift + soft-knee peak limiting
    * 5) Leading & trailing silence padding
+   *
+   * Near-field (close/loud) speech skips the denoiser, pre-emphasis and tanh limiter so clear,
+   * close-range commands are transcribed accurately instead of being crushed by the far-field chain.
    */
   fun preparePcmForStt(
     pcm: ShortArray,
@@ -263,8 +299,13 @@ object JarvisAudioDsp {
       hp[i] = hpf.processSample(pcm[i] / 32768.0f)
     }
 
-    val denoised = neuralDenoiser?.invoke(hp) ?: spectralWienerDenoise(hp, farFieldMode)
-    val leveled = applyDynamicSpeechLeveler(denoised, farFieldMode)
+    val nearField = isNearFieldPcm(pcm)
+    val denoised = if (nearField) {
+      hp // high-SNR close speech: skip denoiser to avoid muffling consonants
+    } else {
+      neuralDenoiser?.invoke(hp) ?: spectralWienerDenoise(hp, farFieldMode)
+    }
+    val leveled = applyDynamicSpeechLeveler(denoised, farFieldMode = farFieldMode && !nearField, nearField = nearField)
 
     var presPrev = 0f
     val leadSamples = (SAMPLE_RATE * leadSilenceMs.coerceAtLeast(0)) / 1000
@@ -273,14 +314,19 @@ object JarvisAudioDsp {
 
     for (idx in leveled.indices) {
       val s = leveled[idx]
-      val eq = if (farFieldMode) {
+      val eq = if (farFieldMode && !nearField) {
         val v = 1.12f * (s - 0.22f * presPrev)
         presPrev = s
         v
       } else {
+        presPrev = s
         s
       }
-      val limited = softLimit(eq, knee = 0.78f, headroom = 0.20f)
+      val limited = if (nearField) {
+        eq.coerceIn(-0.98f, 0.98f)
+      } else {
+        softLimit(eq, knee = 0.78f, headroom = 0.20f)
+      }
       out[leadSamples + idx] = (limited * 32767.0f).toInt()
         .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
         .toShort()
@@ -426,7 +472,11 @@ object JarvisAudioDsp {
    * Dynamic 20ms block leveler / compressor: smoothly boosts quiet & trailing far-field syllables
    * up to ~0.16 RMS (max 22x) while noise-gating silent pauses so background noise isn't pumped.
    */
-  private fun applyDynamicSpeechLeveler(input: FloatArray, farFieldMode: Boolean): FloatArray {
+  private fun applyDynamicSpeechLeveler(
+    input: FloatArray,
+    farFieldMode: Boolean,
+    nearField: Boolean = false
+  ): FloatArray {
     if (input.isEmpty()) return input
     val blockSize = 320 // 20ms @ 16kHz
     val numBlocks = (input.size + blockSize - 1) / blockSize
@@ -456,10 +506,23 @@ object JarvisAudioDsp {
     if (nonSilentRms.isEmpty()) return input
     nonSilentRms.sort()
     val noiseBaseline = nonSilentRms[(nonSilentRms.size * 0.16f).toInt().coerceIn(0, nonSilentRms.lastIndex)]
-    val gateThreshold = max(noiseBaseline * 1.48f, if (farFieldMode) 0.00075f else 0.0020f)
+    val gateFloor = when {
+      nearField -> 0.0030f
+      farFieldMode -> 0.00075f
+      else -> 0.0020f
+    }
+    val gateThreshold = max(noiseBaseline * 1.48f, gateFloor)
 
-    val maxGain = if (farFieldMode) 22.0f else 10.0f
-    val targetRms = if (farFieldMode) 0.16f else 0.14f
+    val maxGain = when {
+      nearField -> 4.0f
+      farFieldMode -> 22.0f
+      else -> 10.0f
+    }
+    val targetRms = when {
+      nearField -> 0.12f
+      farFieldMode -> 0.16f
+      else -> 0.14f
+    }
     val gains = FloatArray(numBlocks)
 
     // Forward pass target gains per 20ms block

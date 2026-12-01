@@ -29,6 +29,7 @@ data class JarvisConfig(
   val audioCaptureFlow: String, // "legacy" | "oboe_aec3" | "oboe_system_aec3"
   val voiceDenoiser: String, // "gtcrn" | "rnnoise"
   val micSourceMode: String, // "auto" | "voice_recognition" | "mic" | "voice_communication" | "unprocessed"
+  val sttEngine: String, // "auto" | "moonshine" | "dolphin" | "whisper"
   val bluetoothMicEnabled: Boolean
 )
 
@@ -69,6 +70,8 @@ object JarvisPrefs {
       voiceDenoiser = p.getString("voiceDenoiser", "gtcrn")
         ?.takeIf { it == "gtcrn" || it == "rnnoise" } ?: "gtcrn",
       micSourceMode = p.getString("micSourceMode", "auto") ?: "auto",
+      sttEngine = p.getString("sttEngine", "auto")
+        ?.takeIf { it in setOf("auto", "moonshine", "dolphin", "whisper") } ?: "auto",
       bluetoothMicEnabled = p.getBoolean("bluetoothMicEnabled", false)
     )
   }
@@ -118,6 +121,11 @@ object JarvisPrefs {
         editor.putString("micSourceMode", it)
       }
     }
+    map["sttEngine"]?.let {
+      if (it is String && it in setOf("auto", "moonshine", "dolphin", "whisper")) {
+        editor.putString("sttEngine", it)
+      }
+    }
     map["bluetoothMicEnabled"]?.let { if (it is Boolean) editor.putBoolean("bluetoothMicEnabled", it) }
     editor.apply()
     return getConfig(context)
@@ -147,6 +155,7 @@ object JarvisPrefs {
     "audioCaptureFlow" to config.audioCaptureFlow,
     "voiceDenoiser" to config.voiceDenoiser,
     "micSourceMode" to config.micSourceMode,
+    "sttEngine" to config.sttEngine,
     "bluetoothMicEnabled" to config.bluetoothMicEnabled
   )
 

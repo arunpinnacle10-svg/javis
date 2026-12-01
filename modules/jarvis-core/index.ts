@@ -17,6 +17,7 @@ export type JarvisLanguageMode = 'auto' | 'en' | 'ta';
 export type VoiceAudioFlow = 'legacy' | 'oboe_aec3' | 'oboe_system_aec3';
 export type MicSourceMode = 'auto' | 'voice_recognition' | 'mic' | 'voice_communication' | 'unprocessed';
 export type VoiceDenoiser = 'gtcrn' | 'rnnoise';
+export type SttEngine = 'auto' | 'moonshine' | 'dolphin' | 'whisper';
 
 export interface JarvisConfig {
   alwaysAwake: boolean;
@@ -42,6 +43,7 @@ export interface JarvisConfig {
   audioCaptureFlow: VoiceAudioFlow;
   voiceDenoiser: VoiceDenoiser;
   micSourceMode: MicSourceMode;
+  sttEngine: SttEngine;
   bluetoothMicEnabled: boolean;
 }
 
@@ -310,6 +312,7 @@ const FALLBACK_CONFIG: JarvisConfig = {
   audioCaptureFlow: 'legacy',
   voiceDenoiser: 'gtcrn',
   micSourceMode: 'auto',
+  sttEngine: 'auto',
   bluetoothMicEnabled: false,
 };
 

@@ -72,6 +72,7 @@ const INITIAL_CONFIG: JarvisConfig = {
   audioCaptureFlow: 'legacy',
   voiceDenoiser: 'gtcrn',
   micSourceMode: 'auto' as const,
+  sttEngine: 'auto',
   bluetoothMicEnabled: false,
 };
 

@@ -23,6 +23,7 @@ import {
   JarvisLanguageMode,
   MicSourceMode,
   OfflineModelTier,
+  SttEngine,
   VoiceDenoiser,
   VoiceAudioFlow,
 } from '../../modules/jarvis-core';
@@ -31,6 +32,13 @@ const LANGUAGE_MODES: { key: JarvisLanguageMode; label: string }[] = [
   { key: 'auto', label: 'Both (EN + தமிழ்)' },
   { key: 'en', label: 'English' },
   { key: 'ta', label: 'தமிழ் (Tamil)' },
+];
+
+const STT_ENGINES: { key: SttEngine; label: string; hint: string }[] = [
+  { key: 'auto', label: 'Auto', hint: 'Whisper for English, Dolphin for தமிழ் (falls back to Moonshine)' },
+  { key: 'whisper', label: 'Whisper', hint: 'Best offline English accuracy (~74 MB)' },
+  { key: 'dolphin', label: 'Dolphin', hint: 'Bilingual தமிழ் + English' },
+  { key: 'moonshine', label: 'Moonshine', hint: 'Fastest, lowest RAM' },
 ];
 
 const MODEL_TIERS: { key: OfflineModelTier; label: string }[] = [
@@ -142,6 +150,7 @@ export default function AiSettingsScreen() {
       audioCaptureFlow: form.audioCaptureFlow,
       voiceDenoiser: form.voiceDenoiser,
       micSourceMode: form.micSourceMode,
+      sttEngine: form.sttEngine,
       bluetoothMicEnabled: form.bluetoothMicEnabled,
     });
     setDraft({});
@@ -431,10 +440,10 @@ export default function AiSettingsScreen() {
           <Text style={styles.fieldLabel}>
             Active Mode:{' '}
             {form.languageMode === 'auto'
-              ? 'Both Tamil & English (Moonshine Offline + Bilingual Gemini/Groq)'
+              ? 'Both Tamil & English (Whisper/Dolphin Offline + Bilingual Gemini/Groq)'
               : form.languageMode === 'ta'
                 ? 'Tamil Priority (Dolphin Offline தமிழ் + Bilingual Cloud)'
-                : 'English Only (Moonshine Offline)'}
+                : 'English Only (Whisper Offline)'}
           </Text>
           <View style={styles.sensBtns}>
             {LANGUAGE_MODES.map((m) => {
@@ -454,6 +463,28 @@ export default function AiSettingsScreen() {
               );
             })}
           </View>
+          <Text style={styles.fieldLabel}>Offline Speech-to-Text Engine</Text>
+          <View style={styles.sensBtns}>
+            {STT_ENGINES.map((e) => {
+              const active = form.sttEngine === e.key;
+              return (
+                <Pressable
+                  key={e.key}
+                  onPress={() => {
+                    patchField('sttEngine', e.key);
+                    void updateSettings({ sttEngine: e.key });
+                  }}
+                  style={[styles.sensChip, active && styles.sensChipActive]}>
+                  <Text style={[styles.sensChipText, active && { color: JarvisTheme.cyan }]}>
+                    {e.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+          <Text style={styles.toggleDesc}>
+            {STT_ENGINES.find((e) => e.key === form.sttEngine)?.hint}
+          </Text>
           <View style={styles.downloadRow}>
             <Text style={styles.toggleDesc}>
               {status.device.hasTamilTts || voices.some((v) => v.locale.startsWith('ta'))

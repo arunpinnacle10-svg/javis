@@ -1393,9 +1393,16 @@ class JarvisForegroundService : Service() {
                   overlay?.hide()
                   return
                 }
+                val hasCloudKey = cfg.geminiApiKey.isNotBlank() || cfg.groqApiKey.isNotBlank()
                 BrainResult(
                   null,
-                  if (tamilPref) "மன்னிக்கவும் பாஸ், குரல் தெளிவா கேட்கலை — மறுபடியும் சொல்லுங்க?" else "Didn't catch that cleanly — go ahead again, I'm still listening.",
+                  if (hasCloudKey) {
+                    JarvisBrain.networkIssueReply(cfg).reply
+                  } else if (tamilPref) {
+                    "மன்னிக்கவும் பாஸ், குரல் தெளிவா கேட்கலை — மறுபடியும் சொல்லுங்க?"
+                  } else {
+                    "Didn't catch that cleanly — go ahead again, I'm still listening."
+                  },
                   emptyList()
                 )
               }

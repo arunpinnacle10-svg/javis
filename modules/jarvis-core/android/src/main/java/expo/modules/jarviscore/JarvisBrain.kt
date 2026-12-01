@@ -19,6 +19,113 @@ data class BrainResult(
 object JarvisBrain {
   private const val TAG = "JarvisBrain"
 
+  // Hybrid ("both online + offline") mode: try every configured online model FIRST,
+  // round-robin, one short time budget per model per round, up to 3 rounds, then fall
+  // back to the offline brain. Tune these two constants to change cloud patience.
+  private const val CLOUD_ATTEMPT_TIMEOUT_MS = 1000L
+  private const val CLOUD_STT_TIMEOUT_MS = 8000L // cloud speech-to-text needs more than 1s to transcribe audio
+  private const val MAX_CLOUD_ROUNDS = 3
+
+  private val roundRobinCursor = java.util.concurrent.atomic.AtomicInteger(0)
+
+  private val cloudRaceExecutor: java.util.concurrent.ExecutorService by lazy {
+    java.util.concurrent.Executors.newFixedThreadPool(2) { r ->
+      Thread(r, "JarvisCloudRace").apply { isDaemon = true }
+    }
+  }
+
+  /** Runs [block] with a hard wall-clock budget; returns null (and cancels) on timeout. */
+  private fun <T> raceCloudCall(timeoutMs: Long, block: () -> T?): T? {
+    val future = cloudRaceExecutor.submit<T?> { block() }
+    return try {
+      future.get(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+    } catch (_: java.util.concurrent.TimeoutException) {
+      future.cancel(true)
+      Log.w(TAG, "Cloud model exceeded ${timeoutMs}ms budget; moving to next candidate")
+      null
+    } catch (e: Throwable) {
+      Log.w(TAG, "Cloud attempt failed: ${e.message}")
+      null
+    }
+  }
+
+  private fun availableCloudProviders(cfg: JarvisConfig): List<JarvisConfig> = buildList {
+    if (cfg.geminiApiKey.isNotBlank()) add(cfg.copy(aiProvider = "gemini"))
+    if (cfg.groqApiKey.isNotBlank()) add(cfg.copy(aiProvider = "groq"))
+  }
+
+  /** Round-robin order; each request starts with the next provider so load is spread. */
+  private fun roundRobinProviders(providers: List<JarvisConfig>): List<JarvisConfig> {
+    if (providers.size <= 1) return providers
+    val start = ((roundRobinCursor.getAndIncrement() % providers.size) + providers.size) % providers.size
+    return providers.drop(start) + providers.take(start)
+  }
+
+  /** Final spoken fallback when every online AND offline path failed to produce an answer. */
+  fun networkIssueReply(cfg: JarvisConfig): BrainResult = BrainResult(
+    null,
+    if (cfg.languageMode == "ta") {
+      "மன்னிக்கவும், நெட்வொர்க் பிரச்சனையால் உங்கள் கட்டளையை செயல்படுத்த முடியவில்லை."
+    } else {
+      "Sorry, I can't process your command due to a network issue."
+    },
+    emptyList()
+  )
+
+  /**
+   * Online-first answer resolver for hybrid mode: round-robin across every configured
+   * cloud model, CLOUD_ATTEMPT_TIMEOUT_MS per model per round, MAX_CLOUD_ROUNDS rounds.
+   * Returns null only when every attempt failed (caller then falls back to offline).
+   */
+  private fun runCloudRoundRobin(
+    context: Context,
+    cfg: JarvisConfig,
+    prompt: String,
+    wavBytes: ByteArray?
+  ): BrainResult? {
+    val providers = availableCloudProviders(cfg)
+    if (providers.isEmpty()) return null
+    val ordered = roundRobinProviders(providers)
+    for (round in 0 until MAX_CLOUD_ROUNDS) {
+      for (providerCfg in ordered) {
+        val res = raceCloudCall(CLOUD_ATTEMPT_TIMEOUT_MS) {
+          runAgentLoop(context, providerCfg, prompt, wavBytes, attemptTimeoutMs = CLOUD_ATTEMPT_TIMEOUT_MS)
+        }
+        if (res != null) {
+          Log.i(TAG, "Cloud answered via ${providerCfg.aiProvider} on round ${round + 1}")
+          return res
+        }
+      }
+    }
+    return null
+  }
+
+  /** Groq half of the hybrid voice race: Whisper STT, then fast local intent or Groq chat. */
+  private fun groqVoiceAnswer(
+    context: Context,
+    cfg: JarvisConfig,
+    wavBytes: ByteArray,
+    contextInfo: String
+  ): BrainResult? {
+    val transcript = transcribeGroqWhisper(
+      cfg.groqApiKey,
+      wavBytes,
+      cfg.languageMode,
+      attemptTimeoutMs = CLOUD_STT_TIMEOUT_MS
+    ) ?: return null
+    if (transcript.isBlank()) return null
+    val offline = tryOfflineCommand(context, transcript)
+    if (offline != null) return offline
+    val res = runAgentLoop(
+      context,
+      cfg,
+      initialUserPrompt = "Device context:\n$contextInfo\n\nUser request: $transcript",
+      wavBytes = null,
+      attemptTimeoutMs = CLOUD_STT_TIMEOUT_MS
+    )
+    return res?.copy(transcript = transcript)
+  }
+
   private val BASE_SYSTEM_INSTRUCTIONS = """
 You are JARVIS, Tony Stark's witty, calm, human-like AI companion inside the user's Android phone.
 Talk like a real, sharp co-pilot — warm, natural, with casual contractions ("I'm", "gotcha", "on it, boss"). Keep replies compact and fast: 1-2 crisp conversational sentences max (2-3 short lines only for news/diagnostics), zero fluff or bullet lists in speech.
@@ -107,11 +214,7 @@ Never use ellipses, placeholder dots, or empty JSON templates.
     val cloudResult = when (cfg.aiProvider) {
       "gemini" -> if (cfg.geminiApiKey.isNotBlank()) runAgentLoop(context, cfg, prompt, null) else null
       "groq" -> if (cfg.groqApiKey.isNotBlank()) runAgentLoop(context, cfg, prompt, null) else null
-      "hybrid" -> {
-        if (cfg.geminiApiKey.isNotBlank() || cfg.groqApiKey.isNotBlank()) {
-          runAgentLoop(context, cfg, prompt, null)
-        } else null
-      }
+      "hybrid" -> runCloudRoundRobin(context, cfg, prompt, null)
       else -> null // "offline"
     }
     if (cloudResult != null) return cloudResult
@@ -120,8 +223,8 @@ Never use ellipses, placeholder dots, or empty JSON templates.
     val offlineLlmReply = runOfflineLlm(context, cfg, clean, compactInfo)
     if (offlineLlmReply != null) return offlineLlmReply
 
-    // 3. If offline core didn't know and Gemini is available, analyze online via Gemini
-    if (cfg.aiProvider != "offline" && cfg.geminiApiKey.isNotBlank()) {
+    // 3. If offline core didn't know and a single cloud provider is active, analyze online once more
+    if (cfg.aiProvider != "offline" && cfg.aiProvider != "hybrid" && cfg.geminiApiKey.isNotBlank()) {
       val geminiFallback = runAgentLoop(context, cfg.copy(aiProvider = "gemini"), prompt, null)
       if (geminiFallback != null) return geminiFallback
     }
@@ -135,7 +238,11 @@ Never use ellipses, placeholder dots, or empty JSON templates.
     return fallbackHelpReply(clean, cfg)
   }
 
-  fun analyzeVoiceWithGemini(context: Context, wavBytes: ByteArray): BrainResult? {
+  fun analyzeVoiceWithGemini(
+    context: Context,
+    wavBytes: ByteArray,
+    attemptTimeoutMs: Long = 0
+  ): BrainResult? {
     val cfg = JarvisPrefs.getConfig(context)
     if (cfg.aiProvider == "offline" || cfg.geminiApiKey.isBlank() || wavBytes.isEmpty()) {
       return null
@@ -145,13 +252,36 @@ Never use ellipses, placeholder dots, or empty JSON templates.
       context,
       cfg.copy(aiProvider = "gemini"),
       initialUserPrompt = "Device context:\n$contextInfo\n\nListen very closely to the user's voice audio (it may be quiet, far-field from across a room, fast, or accented), put exact spoken words in \"transcript\", and reply in 1-2 crisp conversational sentences like Tony Stark's JARVIS. If the clip is only ambient noise or breathing with no clear speech, set both \"transcript\" and \"reply\" to \"\".",
-      wavBytes = wavBytes
+      wavBytes = wavBytes,
+      attemptTimeoutMs = attemptTimeoutMs
     )
   }
 
   fun processVoiceWav(context: Context, wavBytes: ByteArray): BrainResult? {
     val cfg = JarvisPrefs.getConfig(context)
     val contextInfo = buildDeviceContext(context)
+
+    // Hybrid (both online + offline): race every configured cloud model first, round-robin,
+    // 1s per model per round, 3 rounds. Caller falls back to offline STT + offline brain on null.
+    if (cfg.aiProvider == "hybrid") {
+      val providers = availableCloudProviders(cfg)
+      if (providers.isNotEmpty()) {
+        val ordered = roundRobinProviders(providers)
+        for (round in 0 until MAX_CLOUD_ROUNDS) {
+          for (providerCfg in ordered) {
+            val res = raceCloudCall(CLOUD_STT_TIMEOUT_MS) {
+              if (providerCfg.aiProvider == "gemini") {
+                analyzeVoiceWithGemini(context, wavBytes, attemptTimeoutMs = CLOUD_STT_TIMEOUT_MS)
+              } else {
+                groqVoiceAnswer(context, providerCfg, wavBytes, contextInfo)
+              }
+            }
+            if (res != null) return res
+          }
+        }
+      }
+      return null
+    }
 
     if ((cfg.aiProvider == "gemini" || cfg.aiProvider == "hybrid") && cfg.geminiApiKey.isNotBlank()) {
       val res = analyzeVoiceWithGemini(context, wavBytes)
@@ -760,7 +890,8 @@ Recent Notifications: $notifs
     context: Context,
     cfg: JarvisConfig,
     initialUserPrompt: String,
-    wavBytes: ByteArray?
+    wavBytes: ByteArray?,
+    attemptTimeoutMs: Long = 0
   ): BrainResult? {
     val executedLogs = mutableListOf<String>()
     var prompt = initialUserPrompt
@@ -768,7 +899,7 @@ Recent Notifications: $notifs
     var lastTranscript: String? = null
 
     for (step in 0 until 3) {
-      val rawJson = callAiProvider(cfg, prompt, audio) ?: return null
+      val rawJson = callAiProvider(cfg, prompt, audio, attemptTimeoutMs) ?: return null
       audio = null
 
       val parsed = parseJsonObject(rawJson)
@@ -818,17 +949,22 @@ Recent Notifications: $notifs
     return null
   }
 
-  private fun callAiProvider(cfg: JarvisConfig, prompt: String, wavBytes: ByteArray?): String? {
+  private fun callAiProvider(
+    cfg: JarvisConfig,
+    prompt: String,
+    wavBytes: ByteArray?,
+    attemptTimeoutMs: Long = 0
+  ): String? {
     val sysPrompt = systemInstructionsFor(cfg)
     return when {
       (cfg.aiProvider == "gemini" || cfg.aiProvider == "hybrid") && cfg.geminiApiKey.isNotBlank() ->
-        callGemini(cfg.geminiApiKey, cfg.geminiModel, sysPrompt, prompt, wavBytes)
+        callGemini(cfg.geminiApiKey, cfg.geminiModel, sysPrompt, prompt, wavBytes, attemptTimeoutMs)
       cfg.aiProvider == "groq" && cfg.groqApiKey.isNotBlank() ->
-        callGroqChat(cfg.groqApiKey, cfg.groqModel, sysPrompt, prompt)
+        callGroqChat(cfg.groqApiKey, cfg.groqModel, sysPrompt, prompt, attemptTimeoutMs)
       cfg.geminiApiKey.isNotBlank() ->
-        callGemini(cfg.geminiApiKey, cfg.geminiModel, sysPrompt, prompt, wavBytes)
+        callGemini(cfg.geminiApiKey, cfg.geminiModel, sysPrompt, prompt, wavBytes, attemptTimeoutMs)
       cfg.groqApiKey.isNotBlank() ->
-        callGroqChat(cfg.groqApiKey, cfg.groqModel, sysPrompt, prompt)
+        callGroqChat(cfg.groqApiKey, cfg.groqModel, sysPrompt, prompt, attemptTimeoutMs)
       else -> null
     }
   }
@@ -836,14 +972,14 @@ Recent Notifications: $notifs
   @Volatile
   private var discoveredGeminiFlashModel: String? = null
 
-  private fun discoverGeminiFlashModel(apiKey: String): String? {
+  private fun discoverGeminiFlashModel(apiKey: String, attemptTimeoutMs: Long = 0): String? {
     discoveredGeminiFlashModel?.let { return it }
     return try {
       val url = URL("https://generativelanguage.googleapis.com/v1beta/models?key=$apiKey")
       val conn = (url.openConnection() as HttpURLConnection).apply {
         requestMethod = "GET"
-        connectTimeout = 6000
-        readTimeout = 8000
+        connectTimeout = if (attemptTimeoutMs > 0) (attemptTimeoutMs / 2).coerceIn(250L, 6000L).toInt() else 6000
+        readTimeout = if (attemptTimeoutMs > 0) attemptTimeoutMs.coerceAtLeast(250L).toInt() else 8000
       }
       if (conn.responseCode !in 200..299) {
         conn.disconnect()
@@ -882,7 +1018,8 @@ Recent Notifications: $notifs
     model: String,
     systemInstruction: String,
     prompt: String,
-    wavBytes: ByteArray?
+    wavBytes: ByteArray?,
+    attemptTimeoutMs: Long = 0
   ): String? {
     val baseModels = buildList {
       discoveredGeminiFlashModel?.let { add(it) }
@@ -931,8 +1068,8 @@ Recent Notifications: $notifs
 
         val conn = (url.openConnection() as HttpURLConnection).apply {
           requestMethod = "POST"
-          connectTimeout = 8000
-          readTimeout = 15000
+          connectTimeout = if (attemptTimeoutMs > 0) (attemptTimeoutMs / 2).coerceIn(250L, 4000L).toInt() else 8000
+          readTimeout = if (attemptTimeoutMs > 0) attemptTimeoutMs.coerceAtLeast(250L).toInt() else 15000
           doOutput = true
           setRequestProperty("Content-Type", "application/json")
         }
@@ -964,7 +1101,7 @@ Recent Notifications: $notifs
           Log.w(TAG, "Gemini ($m) returned HTTP $code: ${respText.take(200)}")
           if (code == 404 && !triedDiscovery) {
             triedDiscovery = true
-            discoverGeminiFlashModel(apiKey)?.let { fresh ->
+            discoverGeminiFlashModel(apiKey, attemptTimeoutMs)?.let { fresh ->
               if (fresh !in tried) queue.addFirst(fresh)
             }
           }
@@ -980,7 +1117,8 @@ Recent Notifications: $notifs
     apiKey: String,
     model: String,
     systemInstruction: String,
-    prompt: String
+    prompt: String,
+    attemptTimeoutMs: Long = 0
   ): String? {
     val modelsToTry = listOf(model, "llama-3.3-70b-versatile", "llama-3.1-8b-instant").distinct()
     for (m in modelsToTry) {
@@ -1000,8 +1138,8 @@ Recent Notifications: $notifs
 
         val conn = (url.openConnection() as HttpURLConnection).apply {
           requestMethod = "POST"
-          connectTimeout = 8000
-          readTimeout = 14000
+          connectTimeout = if (attemptTimeoutMs > 0) (attemptTimeoutMs / 2).coerceIn(250L, 4000L).toInt() else 8000
+          readTimeout = if (attemptTimeoutMs > 0) attemptTimeoutMs.coerceAtLeast(250L).toInt() else 14000
           doOutput = true
           setRequestProperty("Content-Type", "application/json")
           setRequestProperty("Authorization", "Bearer $apiKey")
@@ -1030,15 +1168,16 @@ Recent Notifications: $notifs
   private fun transcribeGroqWhisper(
     apiKey: String,
     wavBytes: ByteArray,
-    languageMode: String = "auto"
+    languageMode: String = "auto",
+    attemptTimeoutMs: Long = 0
   ): String? {
     return try {
       val boundary = "----JarvisAudioBoundary${System.currentTimeMillis()}"
       val url = URL("https://api.groq.com/openai/v1/audio/transcriptions")
       val conn = (url.openConnection() as HttpURLConnection).apply {
         requestMethod = "POST"
-        connectTimeout = 12000
-        readTimeout = 20000
+        connectTimeout = if (attemptTimeoutMs > 0) (attemptTimeoutMs / 2).coerceIn(250L, 8000L).toInt() else 12000
+        readTimeout = if (attemptTimeoutMs > 0) attemptTimeoutMs.coerceAtLeast(250L).toInt() else 20000
         doOutput = true
         setRequestProperty("Authorization", "Bearer $apiKey")
         setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
@@ -1103,12 +1242,12 @@ Recent Notifications: $notifs
 
   private fun fallbackHelpReply(clean: String, cfg: JarvisConfig): BrainResult {
     val hasKey = cfg.geminiApiKey.isNotBlank() || cfg.groqApiKey.isNotBlank()
-    val msg = if (!hasKey) {
-      "I heard \"$clean\", boss, and my offline brain didn't have a solid answer for that one. Pop a free Gemini key into AI Setup if you'd like me to analyze anything online, or I can run phone controls, diagnostics, and news right away."
-    } else {
-      "I caught \"$clean\", though neither my offline core nor Gemini could reach an answer just now — looks like the network might be offline or busy."
-    }
-    return BrainResult(clean, msg, emptyList())
+    if (hasKey) return networkIssueReply(cfg)
+    return BrainResult(
+      clean,
+      "I heard \"$clean\", boss, and my offline brain didn't have a solid answer for that one. Pop a free Gemini key into AI Setup if you'd like me to analyze anything online, or I can run phone controls, diagnostics, and news right away.",
+      emptyList()
+    )
   }
 
   fun pcmToWav(pcm: ShortArray, sampleRate: Int = 16000): ByteArray {

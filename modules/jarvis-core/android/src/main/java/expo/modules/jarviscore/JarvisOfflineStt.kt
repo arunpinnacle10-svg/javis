@@ -8,6 +8,7 @@ import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineMoonshineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
+import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig
 import java.io.File
 
 /**
@@ -31,6 +32,11 @@ class JarvisOfflineStt(private val context: Context) {
       "model.int8.onnx",
       "tokens.txt"
     )
+    private val WHISPER_FILES = listOf(
+      "encoder.int8.onnx",
+      "decoder.int8.onnx",
+      "tokens.txt"
+    )
     private val CONTROL_TAG_REGEX = Regex("<[^>]+>")
   }
 
@@ -38,13 +44,31 @@ class JarvisOfflineStt(private val context: Context) {
   private var loadedEngine: String? = null
 
   private fun desiredEngine(): String {
-    val mode = JarvisPrefs.getConfig(context).languageMode
-    return if (mode == "ta") "dolphin" else "moonshine"
+    val cfg = JarvisPrefs.getConfig(context)
+    return when (cfg.sttEngine) {
+      "moonshine" -> "moonshine"
+      "dolphin" -> if (hasBundledDolphin()) "dolphin" else "moonshine"
+      "whisper" -> if (hasBundledWhisper()) "whisper" else "moonshine"
+      else -> when {
+        cfg.languageMode == "ta" -> "dolphin"
+        hasBundledWhisper() -> "whisper" // upgraded default: Whisper for English
+        else -> "moonshine"
+      }
+    }
   }
 
   private fun hasBundledDolphin(): Boolean {
     return try {
       context.assets.open("asr_multi/model.int8.onnx").close()
+      true
+    } catch (_: Throwable) {
+      false
+    }
+  }
+
+  private fun hasBundledWhisper(): Boolean {
+    return try {
+      context.assets.open("whisper/encoder.int8.onnx").close()
       true
     } catch (_: Throwable) {
       false
@@ -66,37 +90,59 @@ class JarvisOfflineStt(private val context: Context) {
     }
 
     return try {
-      val config = if (target == "dolphin") {
-        val dir = JarvisAssetUtils.ensureAssetGroup(context, "asr_multi", "asr_dolphin_v1", DOLPHIN_FILES)
-        OfflineRecognizerConfig(
-          featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80, dither = 0.0f),
-          modelConfig = OfflineModelConfig(
-            dolphin = OfflineDolphinModelConfig(
-              model = File(dir, "model.int8.onnx").absolutePath
-            ),
-            tokens = File(dir, "tokens.txt").absolutePath,
-            numThreads = 2,
-            debug = false,
-            provider = "cpu"
+      val config = when (target) {
+        "dolphin" -> {
+          val dir = JarvisAssetUtils.ensureAssetGroup(context, "asr_multi", "asr_dolphin_v1", DOLPHIN_FILES)
+          OfflineRecognizerConfig(
+            featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80, dither = 0.0f),
+            modelConfig = OfflineModelConfig(
+              dolphin = OfflineDolphinModelConfig(
+                model = File(dir, "model.int8.onnx").absolutePath
+              ),
+              tokens = File(dir, "tokens.txt").absolutePath,
+              numThreads = 2,
+              debug = false,
+              provider = "cpu"
+            )
           )
-        )
-      } else {
-        val dir = JarvisAssetUtils.ensureAssetGroup(context, "asr", "asr_moonshine_v1", MOONSHINE_FILES)
-        OfflineRecognizerConfig(
-          featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80, dither = 0.0f),
-          modelConfig = OfflineModelConfig(
-            moonshine = OfflineMoonshineModelConfig(
-              preprocessor = File(dir, "preprocess.onnx").absolutePath,
-              encoder = File(dir, "encode.int8.onnx").absolutePath,
-              uncachedDecoder = File(dir, "uncached_decode.int8.onnx").absolutePath,
-              cachedDecoder = File(dir, "cached_decode.int8.onnx").absolutePath
-            ),
-            tokens = File(dir, "tokens.txt").absolutePath,
-            numThreads = 2,
-            debug = false,
-            provider = "cpu"
+        }
+        "whisper" -> {
+          val dir = JarvisAssetUtils.ensureAssetGroup(context, "whisper", "asr_whisper_v1", WHISPER_FILES)
+          OfflineRecognizerConfig(
+            featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80, dither = 0.0f),
+            modelConfig = OfflineModelConfig(
+              whisper = OfflineWhisperModelConfig(
+                encoder = File(dir, "encoder.int8.onnx").absolutePath,
+                decoder = File(dir, "decoder.int8.onnx").absolutePath,
+                language = "en",
+                task = "transcribe",
+                tailPaddings = -1
+              ),
+              tokens = File(dir, "tokens.txt").absolutePath,
+              numThreads = 2,
+              debug = false,
+              provider = "cpu"
+            )
           )
-        )
+        }
+        else -> {
+          val dir = JarvisAssetUtils.ensureAssetGroup(context, "asr", "asr_moonshine_v1", MOONSHINE_FILES)
+          OfflineRecognizerConfig(
+            featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80, dither = 0.0f),
+            modelConfig = OfflineModelConfig(
+              moonshine = OfflineMoonshineModelConfig(
+                preprocessor = File(dir, "preprocess.onnx").absolutePath,
+                encoder = File(dir, "encode.int8.onnx").absolutePath,
+                uncachedDecoder = File(dir, "uncached_decode.int8.onnx").absolutePath,
+                cachedDecoder = File(dir, "cached_decode.int8.onnx").absolutePath
+              ),
+              tokens = File(dir, "tokens.txt").absolutePath,
+              numThreads = 2,
+              debug = false,
+              provider = "cpu"
+            )
+          )
+        }
       }
 
       recognizer = OfflineRecognizer(assetManager = null, config = config)
